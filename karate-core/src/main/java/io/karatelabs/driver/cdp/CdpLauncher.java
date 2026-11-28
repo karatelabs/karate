@@ -58,6 +58,8 @@ public class CdpLauncher {
     public static final String DEFAULT_PATH_MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     public static final String DEFAULT_PATH_WIN64 = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
     public static final String DEFAULT_PATH_WIN32 = "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe";
+    /** Microsoft Edge, Chromium with the same DevTools protocol, which Windows 10 and 11 ship. */
+    public static final String DEFAULT_PATH_WIN_EDGE = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
     public static final String DEFAULT_PATH_LINUX = "/usr/bin/google-chrome";
 
     // Track active launchers for cleanup
@@ -158,16 +160,21 @@ public class CdpLauncher {
                 "or install Chrome at: " + defaultPath);
     }
 
+    /** Chrome 64-bit, then 32-bit, then Edge; with none installed, Chrome's path, for the message to name. */
+    static String windowsPath(java.util.function.Predicate<String> installed) {
+        for (String p : List.of(DEFAULT_PATH_WIN64, DEFAULT_PATH_WIN32, DEFAULT_PATH_WIN_EDGE)) {
+            if (installed.test(p)) {
+                return p;
+            }
+        }
+        return DEFAULT_PATH_WIN32;
+    }
+
     private static String getDefaultPath() {
         if (OsUtils.isMac()) {
             return DEFAULT_PATH_MAC;
         } else if (OsUtils.isWindows()) {
-            // Prefer 64-bit, fall back to 32-bit
-            if (Files.isRegularFile(Path.of(DEFAULT_PATH_WIN64)) &&
-                    Files.isReadable(Path.of(DEFAULT_PATH_WIN64))) {
-                return DEFAULT_PATH_WIN64;
-            }
-            return DEFAULT_PATH_WIN32;
+            return windowsPath(p -> Files.isRegularFile(Path.of(p)) && Files.isReadable(Path.of(p)));
         } else if (OsUtils.isLinux()) {
             return DEFAULT_PATH_LINUX;
         }

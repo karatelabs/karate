@@ -46,6 +46,16 @@ class CdpLauncherTest {
     }
 
     @Test
+    void windowsTakesChromeWhereInstalledElseTheEdgeEveryWindowsShips() {
+        String edge = CdpLauncher.DEFAULT_PATH_WIN_EDGE;
+        assertEquals("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", edge);
+        assertEquals(CdpLauncher.DEFAULT_PATH_WIN64, CdpLauncher.windowsPath(p -> true));
+        assertEquals(CdpLauncher.DEFAULT_PATH_WIN32, CdpLauncher.windowsPath(p -> p.equals(CdpLauncher.DEFAULT_PATH_WIN32) || p.equals(edge)));
+        assertEquals(edge, CdpLauncher.windowsPath(p -> p.equals(edge)));
+        assertEquals(CdpLauncher.DEFAULT_PATH_WIN32, CdpLauncher.windowsPath(p -> false), "none installed: the message names Chrome's path");
+    }
+
+    @Test
     void testDefaultPathsLinux() {
         assertEquals("/usr/bin/google-chrome",
                 CdpLauncher.DEFAULT_PATH_LINUX);
