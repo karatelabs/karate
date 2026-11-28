@@ -78,6 +78,28 @@ class HttpServerBindTest {
         }
     }
 
+    /**
+     * A wildcard socket is what Windows Defender Firewall asks about, in a dialog that takes the desktop's focus, so a
+     * server bound to loopback alone opens none, not even the probe. Run in a fresh JVM: another test's server may
+     * already have probed in this one.
+     */
+    @Test
+    void aLoopbackServerOpensNoWildcardSocket() throws Exception {
+        Process p = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"), "-cp",
+                System.getProperty("java.class.path"), LoopbackOnly.class.getName()).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes()).trim();
+        assertEquals(0, p.waitFor(), out);
+        assertTrue(out.endsWith("wildcardProbed=false"), out);
+    }
+
+    static class LoopbackOnly {
+        public static void main(String[] args) {
+            HttpServer server = HttpServer.start("localhost", 0, req -> io.karatelabs.http.HttpResponse.text("ok"), null, null);
+            server.stopAndWait();
+            System.out.println("wildcardProbed=" + HttpServer.wildcardProbed);
+        }
+    }
+
     private static boolean stepTo(int port) throws Exception {
         for (int i = 0; i < 20_000; i++) {
             try (ServerSocketChannel probe = ServerSocketChannel.open()) {

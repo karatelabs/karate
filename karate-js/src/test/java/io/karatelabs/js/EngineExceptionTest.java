@@ -41,6 +41,27 @@ class EngineExceptionTest {
         return assertThrows(EngineException.class, () -> engine.eval(script));
     }
 
+    static class Refusal extends RuntimeException implements HostError {
+        Refusal(String message) {
+            super(message);
+        }
+
+        @Override
+        public Map<String, Object> errorFields() {
+            return Map.of("code", "UNSUPPORTED", "hint", "attach instead");
+        }
+    }
+
+    @Test
+    void aCaughtHostErrorCarriesItsFieldsBesideItsMessage() {
+        Engine engine = new Engine();
+        engine.put("refuse", (JavaInvokable) args -> {
+            throw new Refusal("not built");
+        });
+        assertEquals("UNSUPPORTED|attach instead|not built|true",
+                engine.eval("try { refuse() } catch (e) { e.code + '|' + e.hint + '|' + e.message + '|' + (e instanceof Error) }"));
+    }
+
     @Test
     void testTopLevelThrowTypeError() {
         EngineException ex = assertThrowsEngineException("throw new TypeError('bad arg')");

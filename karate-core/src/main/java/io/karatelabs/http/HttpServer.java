@@ -62,8 +62,6 @@ public class HttpServer implements Stoppable {
     public static final int DEFAULT_MAX_HEADER_SIZE = HttpObjectDecoder.DEFAULT_MAX_HEADER_SIZE;
     public static final int DEFAULT_MAX_CONTENT_LENGTH = HttpUtils.MEGABYTE;
 
-    private static final boolean SPECIFIC_BESIDE_WILDCARD = specificBesideWildcard();
-
     /** Servers that started and have not stopped — the registry is the single source of truth,
      *  see {@link KarateLifecycle} for the ecosystem-wide version of this. */
     private static List<HttpServer> active() {
@@ -226,7 +224,7 @@ public class HttpServer implements Stoppable {
      *  wildcard one (macOS), port 0 can hand a wildcard server such a port, and loopback clients then reach
      *  the other socket; where it cannot (Linux), the probe fails against our own bind and proves nothing. */
     private static boolean loopbackHeld(int port) {
-        if (!SPECIFIC_BESIDE_WILDCARD) {
+        if (!WildcardProbe.SPECIFIC_BESIDE_WILDCARD) {
             return false;
         }
         try (ServerSocketChannel probe = ServerSocketChannel.open()) {
@@ -237,7 +235,17 @@ public class HttpServer implements Stoppable {
         }
     }
 
+    /** Probed on the first wildcard bind on port 0, the one bind that needs it: a wildcard socket of its own raises
+     *  Windows Defender Firewall's dialog for a server bound to loopback alone. */
+    private static final class WildcardProbe {
+        static final boolean SPECIFIC_BESIDE_WILDCARD = specificBesideWildcard();
+    }
+
+    /** Whether this JVM has opened the wildcard socket {@link #specificBesideWildcard} probes with. */
+    static volatile boolean wildcardProbed;
+
     private static boolean specificBesideWildcard() {
+        wildcardProbed = true;
         try (ServerSocketChannel wildcard = ServerSocketChannel.open();
              ServerSocketChannel specific = ServerSocketChannel.open()) {
             wildcard.bind(new InetSocketAddress(0));

@@ -196,7 +196,11 @@ class JsErrorException extends RuntimeException {
         String message = cause.getMessage() != null
                 ? cause.getMessage()
                 : cause.getClass().getSimpleName();
-        return new JsErrorException(build(JsErrorPrototype.ERROR, message, cause));
+        JsError e = build(JsErrorPrototype.ERROR, message, cause);
+        if (cause instanceof HostError h && h.errorFields() != null) {
+            h.errorFields().forEach(e::putMember);
+        }
+        return new JsErrorException(e);
     }
 
 }
