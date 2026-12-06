@@ -94,6 +94,19 @@ class PooledDriverBrowserEndpointTest {
     }
 
     @Test
+    void browserUrlWithAPagePathInsideItsPathStillGetsEachDriverItsOwnContext() {
+        String url = browser.start() + "/relay/devtools/page/account/cdp?token=abc";
+        PooledDriverProvider pool = new PooledDriverProvider(2);
+        Driver first = pool.createDriver(config(url));
+        Driver second = pool.createDriver(config(url));
+        assertOwnPages(2, true);
+        first.quit();
+        second.quit();
+        assertEquals(ONLY_T0, browser.targets());
+        assertEquals(Set.of(), browser.contexts());
+    }
+
+    @Test
     void browserRefusingNewContextsStillGivesEachDriverItsOwnPage() {
         browser.refuseContexts = true;
         String url = browser.start() + "/some/path?token=abc";
@@ -121,6 +134,46 @@ class PooledDriverBrowserEndpointTest {
         driver.quit();
         assertEquals(ONLY_T0, browser.targets());
         assertEquals(List.of("/session?token=abc"), browser.sockets());
+    }
+
+    @Test
+    void pageEndpointWithABrowserPathInsideItsPathIsDrivenAsGiven() {
+        String url = browser.pageEndpoint("/relay/devtools/browser/main", "T0").start() + "/relay/devtools/browser/main";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        assertEquals(List.of(), browser.received("Target.createBrowserContext"));
+        assertEquals(List.of(), browser.received("Target.createTarget"));
+        assertTrue(browser.answered("T0").contains("Page.enable"), "answered: " + browser.answered("T0"));
+        driver.quit();
+        assertEquals(ONLY_T0, browser.targets());
+    }
+
+    @Test
+    void pageEndpointAtACustomPathIsAskedOnlyOnceWhatItIs() {
+        browser.frameTreeError = Map.of("code", -32601, "message", "'Page.getFrameTree' wasn't found");
+        browser.frameTreesBeforeError = 1;
+        String url = browser.page("T1").pageEndpoint("/session", "T1").start() + "/session?token=abc";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        assertEquals(Collections.singletonList(null), browser.sessionsOf("Page.getFrameTree"));
+        assertEquals(List.of(), browser.received("Target.attachToTarget"));
+        assertEquals(List.of(), browser.received("Target.createBrowserContext"));
+        assertEquals(List.of(), browser.answered("T0"));
+        assertTrue(browser.answered("T1").contains("Page.enable"), "answered: " + browser.answered("T1"));
+        driver.quit();
+    }
+
+    @Test
+    void quitSpendsOneDisposalBoundOnAllTheTabsItOwns() {
+        browser.refuseContexts = true;
+        browser.refuseCloseTarget = true;
+        String url = browser.start() + "/some/path?token=abc";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        driver.close();
+        assertEquals(3, browser.targets().size(), "open: " + browser.targets());
+        browser.stallCloseTarget = true;
+        long start = System.nanoTime();
+        driver.quit();
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(millis < 8000, "quit took " + millis + "ms");
     }
 
     @Test

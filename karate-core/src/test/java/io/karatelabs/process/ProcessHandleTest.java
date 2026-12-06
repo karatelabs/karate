@@ -174,6 +174,26 @@ class ProcessHandleTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void testForcedCloseEndsAProcessThatIgnoredAGracefulClose() {
+        ProcessHandle handle = ProcessHandle.start(ProcessBuilder.create()
+                .args("sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done")
+                .build());
+        try {
+            handle.waitForOutput(line -> line.contains("ready"), 5000);
+            handle.close();
+            assertThrows(RuntimeException.class, () -> handle.waitSync(300));
+            assertTrue(handle.isAlive(), "ended by the graceful close it was to ignore");
+            handle.close(true);
+            assertAll(
+                    () -> assertDoesNotThrow(() -> handle.waitSync(5000), "no exit to wait for"),
+                    () -> assertFalse(handle.isAlive(), "still alive after the forced close"));
+        } finally {
+            java.lang.ProcessHandle.of(handle.getPid()).ifPresent(java.lang.ProcessHandle::destroyForcibly);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void testPid() {
         ProcessConfig config = ProcessBuilder.create()
                 .args("echo", "pid_test")

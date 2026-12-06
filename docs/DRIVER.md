@@ -864,7 +864,7 @@ corrupt each other**. How that is achieved depends on how the driver reaches a b
 | `createDriver` path | Isolation | Notes |
 |---|---|---|
 | `CdpDriver.start()` (no `webSocketUrl`) | Own browser **process** | Default. Strongest, heaviest. |
-| `CdpDriver.connectNewContext(browserUrl)` | Own **incognito browser context** | A browser-level `webSocketUrl` — local `/devtools/browser/<id>`, or a hosted `wss://host/path?token=…` with no Page domain on its root session — used as given. Own page + cookie jar + storage, driven over a flattened session. The context is disposed on quit, or by the browser if the connection drops first. A browser refusing new contexts gets an own page in the default context, closed on quit; if the connection drops first, that tab stays open. |
+| `CdpDriver.connectNewContext(browserUrl)` | Own **incognito browser context** | A browser-level `webSocketUrl` — local `/devtools/browser/<id>`, or a hosted `wss://host/path?token=…` with no Page domain on its root session — used as given. Own page + cookie jar + storage, driven over a flattened session. The context is disposed on quit, or by the browser if the connection drops first — unless the browser rejected `disposeOnDetach`, when only quit disposes it. A browser refusing new contexts gets an own page in the default context, closed on quit; if the connection drops first, that tab stays open. A popup the page opened in that shared default context is not closed on quit. |
 | `CdpDriver.connect(pageUrl)` | **None** | A page-level `webSocketUrl` — `/devtools/page/<id>`, or any other path that answers as a page. Caller named a specific tab and owns it. |
 
 **A tab is not an isolation boundary.** Tabs in the browser's default context share one

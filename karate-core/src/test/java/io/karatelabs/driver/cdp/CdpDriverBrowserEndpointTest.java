@@ -108,6 +108,16 @@ class CdpDriverBrowserEndpointTest {
     }
 
     @Test
+    void pageEndpointNamedByItsUrlIsNotSwappedWhenItHasNoPageDomain() {
+        browser.frameTreeError = Map.of("code", -32601, "message", "'Page.getFrameTree' wasn't found");
+        String url = browser.page("T1").page("T2").start() + "/devtools/page/T2";
+        driver = CdpDriver.connect(url, options(1000));
+        assertEquals(List.of(), browser.received("Target.attachToTarget"));
+        assertEquals(List.of(), browser.answered("T1"));
+        assertTrue(browser.answered("T2").contains("Page.enable"), "answered: " + browser.answered("T2"));
+    }
+
+    @Test
     void pageEndpointWithAQueryStringStillNamesItsPage() {
         String url = browser.page("T1").page("T2").start() + "/devtools/page/T2?token=abc";
         driver = CdpDriver.connect(url, options(2000));

@@ -188,8 +188,8 @@ public class CdpDriver implements Driver {
     // full-timeout hang (seen in CI as "CDP timeout for: Page.captureScreenshot").
     private static final Duration FAILURE_SCREENSHOT_TIMEOUT = Duration.ofSeconds(5);
 
-    // Bounds the quit-time disposal of an owned context or tab: the pool also quits
-    // drivers it discarded as unresponsive, and quit() must not hang on them.
+    // Bounds the quit-time disposal of everything the driver owns, in all: the pool also
+    // quits drivers it discarded as unresponsive, and quit() must not hang on them.
     private static final Duration OWNED_DISPOSE_TIMEOUT = Duration.ofSeconds(5);
 
     // Chrome's per-resource and total body buffers for Network.getResponseBody; a body
@@ -216,6 +216,13 @@ public class CdpDriver implements Driver {
     // A connectNewContext() driver the browser refused a context: sibling drivers' tabs
     // live in the same context, so close() never moves to a tab this driver did not open.
     private volatile boolean sharesContext;
+
+    // The endpoint's own path names the page it serves: that page is driven whatever it
+    // answers, never swapped for another.
+    private final boolean pageEndpoint;
+    // On a browser-level endpoint the driver takes a page of its own, not the browser's
+    // first page.
+    private final boolean ownPage;
 
     // The browser context this driver's tab LIVES in — resolved at init for every driver,
     // however it was created, and independent of ownedBrowserContextId (which is only set
@@ -465,22 +472,24 @@ public class CdpDriver implements Driver {
         }
     }
 
-    private CdpDriver(CdpLauncher launcher, CdpClient cdp, String targetId, CdpDriverOptions options) {
+    private CdpDriver(CdpLauncher launcher, CdpClient cdp, String webSocketUrl, boolean ownPage, CdpDriverOptions options) {
         this.launcher = launcher;
         this.options = options;
         this.cdp = cdp;
-        this.currentTargetId = targetId;
+        this.currentTargetId = extractTargetIdFromUrl(webSocketUrl);
+        this.pageEndpoint = isEndpoint(endpointPath(webSocketUrl), PAGE_PATH);
+        this.ownPage = ownPage;
     }
 
     /**
      * Initialize, and only then register the driver. One that fails on the way is quit,
      * which closes what it created and its connection.
      *
-     * @param ownPage the connection is browser-level and the driver takes a page of its own
+     * @param browserEndpoint the endpoint is known to be browser-level, without asking it
      */
-    private CdpDriver ready(boolean ownPage) {
+    private CdpDriver ready(boolean browserEndpoint) {
         try {
-            if (ownPage) {
+            if (browserEndpoint) {
                 createOwnPage();
             }
             initialize();
@@ -526,16 +535,27 @@ public class CdpDriver implements Driver {
         return null;
     }
 
-    // The endpoint without its query and fragment: a token there can spell anything,
-    // including the path of the other kind of endpoint.
+    // The endpoint's path alone: a query or fragment can spell anything, the path of the
+    // other kind of endpoint included.
     private static String endpointPath(String webSocketUrl) {
-        for (int i = 0; i < webSocketUrl.length(); i++) {
+        int end = webSocketUrl.length();
+        for (int i = 0; i < end; i++) {
             char c = webSocketUrl.charAt(i);
             if (c == '?' || c == '#') {
-                return webSocketUrl.substring(0, i);
+                end = i;
             }
         }
-        return webSocketUrl;
+        String url = webSocketUrl.substring(0, end);
+        int authority = url.indexOf("://");
+        int start = url.indexOf('/', authority == -1 ? 0 : authority + 3);
+        return start == -1 ? "" : url.substring(start);
+    }
+
+    // Chrome's own endpoint path, whole: the prefix and one id. A proxy's longer path
+    // that merely contains it says nothing about the endpoint behind it.
+    private static boolean isEndpoint(String path, String prefix) {
+        return path.startsWith(prefix) && path.length() > prefix.length()
+                && path.indexOf('/', prefix.length()) == -1;
     }
 
     /**
@@ -551,7 +571,7 @@ public class CdpDriver implements Driver {
             launcher.closeAndWait();
             throw e;
         }
-        return new CdpDriver(launcher, cdp, extractTargetIdFromUrl(webSocketUrl), options).ready(false);
+        return new CdpDriver(launcher, cdp, webSocketUrl, false, options).ready(false);
     }
 
     /**
@@ -580,7 +600,7 @@ public class CdpDriver implements Driver {
      */
     public static CdpDriver connect(String webSocketUrl, CdpDriverOptions options) {
         CdpClient cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
-        return new CdpDriver(null, cdp, extractTargetIdFromUrl(webSocketUrl), options).ready(false);
+        return new CdpDriver(null, cdp, webSocketUrl, false, options).ready(false);
     }
 
     /**
@@ -613,7 +633,7 @@ public class CdpDriver implements Driver {
      */
     public static CdpDriver connectNewContext(String browserWebSocketUrl, CdpDriverOptions options) {
         CdpClient browser = CdpClient.connect(browserWebSocketUrl, options.getTimeoutDuration());
-        return new CdpDriver(null, browser, null, options).ready(true);
+        return new CdpDriver(null, browser, browserWebSocketUrl, true, options).ready(true);
     }
 
     /**
@@ -621,27 +641,19 @@ public class CdpDriver implements Driver {
      * endpoint it is given: a browser-level one as {@link #connectNewContext}, a page-level
      * one as {@link #connect(String, CdpDriverOptions)} — that page, driven as given.
      * <p>
-     * The kind is read off the path when it is Chrome's own ({@code /devtools/browser/<id>},
-     * {@code /devtools/page/<id>}). Any other endpoint is asked, on the one connection that
-     * then drives it: only a page-level endpoint has a Page domain on its root session.
+     * The kind is read off the path when that is, whole, Chrome's own
+     * ({@code /devtools/browser/<id>}, {@code /devtools/page/<id>}). Any other endpoint is
+     * asked, once, on the one connection that then drives it: only a page-level endpoint
+     * has a Page domain on its root session.
      * </p>
      */
     public static CdpDriver connectIsolated(String webSocketUrl, CdpDriverOptions options) {
         String path = endpointPath(webSocketUrl);
-        if (path.contains(PAGE_PATH)) {
+        if (isEndpoint(path, PAGE_PATH)) {
             return connect(webSocketUrl, options);
         }
         CdpClient cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
-        boolean browser = path.contains(BROWSER_PATH);
-        if (!browser) {
-            try {
-                browser = isMethodNotFound(cdp.browserMethod("Page.getFrameTree").send());
-            } catch (RuntimeException | Error e) {
-                cdp.close();
-                throw e;
-            }
-        }
-        return new CdpDriver(null, cdp, null, options).ready(browser);
+        return new CdpDriver(null, cdp, webSocketUrl, true, options).ready(isEndpoint(path, BROWSER_PATH));
     }
 
     /**
@@ -704,19 +716,25 @@ public class CdpDriver implements Driver {
     }
 
     private void disposeOwned() {
+        long deadline = System.nanoTime() + OWNED_DISPOSE_TIMEOUT.toNanos();
         if (ownedBrowserContextId != null) {
-            dispose("Target.disposeBrowserContext", "browserContextId", ownedBrowserContextId);
+            dispose("Target.disposeBrowserContext", "browserContextId", ownedBrowserContextId, deadline);
         }
         for (String targetId : ownedTargetIds) {
-            dispose("Target.closeTarget", "targetId", targetId);
+            dispose("Target.closeTarget", "targetId", targetId, deadline);
         }
     }
 
-    private void dispose(String method, String param, String id) {
+    private void dispose(String method, String param, String id, long deadline) {
+        long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (remaining <= 0) {
+            logger.warn("{} not sent for {}: out of time", method, id);
+            return;
+        }
         try {
             CdpResponse response = cdp.browserMethod(method)
                     .param(param, id)
-                    .timeout(OWNED_DISPOSE_TIMEOUT)
+                    .timeout(remaining)
                     .send();
             if (response.isError()) {
                 logger.warn("{} failed for {}: {}", method, id, response.getErrorMessage());
@@ -741,10 +759,17 @@ public class CdpDriver implements Driver {
         // CRITICAL: Get main frame ID FIRST - needed by event handlers
         // This works without Page.enable and ensures handlers can filter by frame
         CdpResponse frameResponse = cdp.method("Page.getFrameTree").send();
-        if (cdp.getSessionId() == null && isMethodNotFound(frameResponse)) {
+        if (cdp.getSessionId() == null && !pageEndpoint && isMethodNotFound(frameResponse)) {
             // A browser-level endpoint has no Page domain of its own.
-            attachToPageTarget();
+            if (ownPage) {
+                createOwnPage();
+            } else {
+                attachToPageTarget();
+            }
             frameResponse = cdp.method("Page.getFrameTree").send();
+        }
+        if (frameResponse.isError()) {
+            logger.warn("Page.getFrameTree failed: {}", frameResponse.getErrorMessage());
         }
         mainFrameId = frameResponse.getResult("frameTree.frame.id");
         // Seed the committed-document tracker so the first setUrl's readyState

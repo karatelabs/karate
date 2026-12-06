@@ -225,23 +225,21 @@ public class ProcessHandle implements SimpleObject {
     }
 
     private void startExitWaiter() {
-        executor.submit(() -> {
-            Thread.currentThread().setName("process-exit-waiter");
-            try {
-                int code = process.waitFor();
+        // Not a task on the executor: close() shuts that down, and a process that outlives
+        // a graceful close still has an exit to report.
+        process.onExit().whenComplete((exited, error) -> {
+            if (error != null) {
+                exitFuture.completeExceptionally(error);
+            } else {
+                int code = exited.exitValue();
                 exitCode = code;
                 exitFuture.complete(code);
                 logger.debug("process exited with code: {}", code);
-            } catch (Exception e) {
-                exitFuture.completeExceptionally(e);
-            } finally {
-                // Drop from the shutdown-hook registry as soon as the OS reports exit,
-                // even if close() is never called — keeps the set from growing unbounded
-                // over a long-lived JVM. close() also removes; remove() is idempotent.
-                LIVE_HANDLES.remove(this);
             }
-            // Note: Don't shutdown executor here - let stream readers complete naturally.
-            // Executor will be shutdown when close() is called or all tasks complete.
+            // Drop from the shutdown-hook registry as soon as the OS reports exit,
+            // even if close() is never called — keeps the set from growing unbounded
+            // over a long-lived JVM. close() also removes; remove() is idempotent.
+            LIVE_HANDLES.remove(this);
         });
     }
 
@@ -441,6 +439,10 @@ public class ProcessHandle implements SimpleObject {
             executor.shutdownNow();
             LIVE_HANDLES.remove(this);
             logger.debug("process closed (force={})", force);
+        } else if (force && process.isAlive()) {
+            // the process did not honour the graceful close before this one
+            process.destroyForcibly();
+            logger.debug("process closed (force=true) after a graceful close");
         }
     }
 

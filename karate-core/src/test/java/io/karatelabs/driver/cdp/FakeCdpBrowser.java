@@ -51,8 +51,13 @@ public class FakeCdpBrowser implements AutoCloseable {
     public volatile boolean refuseContexts;
     public volatile boolean refuseDisposeOnDetach;
     public volatile boolean refuseAttach;
-    // a page endpoint's answer to Page.getFrameTree on its root session, in place of the frame tree
+    public volatile boolean refuseCloseTarget;
+    // Target.closeTarget is never answered
+    public volatile boolean stallCloseTarget;
+    // a page endpoint's answer to Page.getFrameTree on its root session, in place of the
+    // frame tree, once it has answered this many with one
     public volatile Map<String, Object> frameTreeError;
+    public volatile int frameTreesBeforeError;
 
     private final Map<String, String> targets = new LinkedHashMap<>();
     private final Set<String> contexts = new LinkedHashSet<>();
@@ -63,6 +68,7 @@ public class FakeCdpBrowser implements AutoCloseable {
     private final List<String> answered = new ArrayList<>();
     private final List<String> cookiesCleared = new ArrayList<>();
     private int counter;
+    private int rootFrameTrees;
     private HttpServer server;
 
     private static class Connection {
@@ -240,6 +246,8 @@ public class FakeCdpBrowser implements AutoCloseable {
         String page = sessionId == null ? connection.page : session == null ? null : session.target;
         if (sessionId != null && (session == null || session.connection != connection || !targets.containsKey(page))) {
             response.put("error", error(-32001, "Session with given id not found."));
+        } else if (stallCloseTarget && method.equals("Target.closeTarget")) {
+            return;
         } else if (method.startsWith("Target.") || method.startsWith("Browser.")) {
             browserCommand(connection, method, params, response);
         } else if (page == null) {
@@ -312,7 +320,9 @@ public class FakeCdpBrowser implements AutoCloseable {
                 }
             }
             case "Target.closeTarget" -> {
-                if (!unknownTarget) {
+                if (refuseCloseTarget) {
+                    error = error(-32000, "Not allowed");
+                } else if (!unknownTarget) {
                     destroy(targetId);
                     result = Map.of("success", true);
                 }
@@ -337,7 +347,7 @@ public class FakeCdpBrowser implements AutoCloseable {
         Object result = Map.of();
         switch (method) {
             case "Page.getFrameTree" -> {
-                if (sessionId == null && frameTreeError != null) {
+                if (sessionId == null && frameTreeError != null && rootFrameTrees++ >= frameTreesBeforeError) {
                     response.put("error", frameTreeError);
                     return;
                 }
