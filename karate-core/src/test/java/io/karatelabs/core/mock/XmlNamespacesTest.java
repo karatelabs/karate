@@ -144,6 +144,26 @@ class XmlNamespacesTest {
         assertPassed(sr);
     }
 
+    @Test
+    void aNamespaceMismatchBelowTheRootIsReported() {
+        ScenarioRuntime sr = run("""
+            * configure xmlNamespaceAware = true
+            * def a = <s:Envelope xmlns:s="urn:env"><s:Body><c:name xmlns:c="urn:customer">Ann</c:name></s:Body></s:Envelope>
+            * def b = <s:Envelope xmlns:s="urn:env"><s:Body><c:name xmlns:c="urn:other">Ann</c:name></s:Body></s:Envelope>
+            * def c = <s:Envelope xmlns:s="urn:env"><s:Body><R x:id="1" xmlns:x="urn:r"><v>1</v></R></s:Body></s:Envelope>
+            * def d = <s:Envelope xmlns:s="urn:env"><s:Body><R x:id="1" xmlns:x="urn:other"><v>1</v></R></s:Body></s:Envelope>
+            * def elements = karate.match(a, b)
+            * match elements.pass == false
+            * match elements.message contains '<name xmlns="urn:customer">Ann</name>'
+            * match elements.message contains '<name xmlns="urn:other">Ann</name>'
+            * def attributes = karate.match(c, d)
+            * match attributes.pass == false
+            * match attributes.message contains 'xmlns:ns0="urn:r" ns0:id="1"'
+            * match attributes.message contains 'xmlns:ns0="urn:other" ns0:id="1"'
+            """);
+        assertPassed(sr);
+    }
+
     // a side that cannot be re-parsed namespace-aware (an undeclared prefix) makes the pair
     // compare by prefixed names, as two prefix-blind documents do
     @Test

@@ -217,18 +217,38 @@ public class Xml {
         }
     }
 
+    /**
+     * Names in the {@link #toExpandedObject} form ({@code {uri}local}) are created in their
+     * namespace; a namespaced attribute gets a generated prefix, since it has none of its own.
+     */
     public static void addAttributes(Element element, Map<String, Object> map) {
         if (map != null) {
+            Map<String, String> prefixes = new HashMap<>();
             for (Map.Entry<String, Object> entry : map.entrySet()) {
                 Object attrValue = entry.getValue();
-                element.setAttribute(entry.getKey(), attrValue == null ? null : attrValue.toString());
+                String value = attrValue == null ? null : attrValue.toString();
+                String name = entry.getKey();
+                int close = expandedNameEnd(name);
+                if (close == -1) {
+                    element.setAttribute(name, value);
+                } else {
+                    String uri = name.substring(1, close);
+                    String prefix = prefixes.computeIfAbsent(uri, u -> "ns" + prefixes.size());
+                    element.setAttributeNS(uri, prefix + ":" + name.substring(close + 1), value);
+                }
             }
         }
     }
 
+    private static int expandedNameEnd(String name) {
+        return name.startsWith("{") ? name.indexOf('}') : -1;
+    }
+
     public static Element createElement(Node node, String name, String value, Map<String, Object> attributes) {
         Document doc = node.getNodeType() == Node.DOCUMENT_NODE ? (Document) node : node.getOwnerDocument();
-        Element element = doc.createElement(name);
+        int close = expandedNameEnd(name);
+        Element element = close == -1 ? doc.createElement(name)
+                : doc.createElementNS(name.substring(1, close), name.substring(close + 1));
         element.setTextContent(value);
         addAttributes(element, attributes);
         return element;
