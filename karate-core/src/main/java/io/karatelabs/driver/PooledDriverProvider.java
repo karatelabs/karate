@@ -440,10 +440,9 @@ public class PooledDriverProvider implements DriverProvider {
      * <p>
      * With no {@code webSocketUrl} each pooled driver launches its own browser process,
      * so slots are isolated by construction. Against a SHARED browser the isolation has
-     * to be asked for: any endpoint that does not name a page ({@code /devtools/browser/<id>},
-     * or a hosted provider's {@code wss://host/any/path?token=...}) gets each slot its own
-     * page in its own incognito context via {@link CdpDriver#connectNewContext}, because
-     * pooled slots sharing one browser
+     * to be asked for: a browser-level endpoint ({@code /devtools/browser/<id>}, or a
+     * hosted provider's {@code wss://host/any/path?token=...}) gets each slot its own
+     * page in its own incognito context, because pooled slots sharing one browser
      * context share its cookie jar, and the per-acquire {@code clearCookies()} in
      * {@link #resetDriver} is context-wide — one slot resetting would wipe the cookies of
      * every other slot mid-scenario.
@@ -453,6 +452,10 @@ public class PooledDriverProvider implements DriverProvider {
      * named a specific tab, so it owns that tab's lifetime and isolation. Pointing a pool
      * of more than one slot at a single page endpoint means every slot drives the SAME
      * tab — that is inherent to the request, not something this method can fix.
+     * </p>
+     * <p>
+     * Which of the two an endpoint is, {@link CdpDriver#connectIsolated} decides — by
+     * what the endpoint answers when its path is not one of Chrome's own.
      * </p>
      */
     protected Driver createDriver(Map<String, Object> config) {
@@ -466,14 +469,12 @@ public class PooledDriverProvider implements DriverProvider {
         if (wsUrl == null || wsUrl.isEmpty()) {
             return CdpDriver.start(options);
         }
-        if (!wsUrl.contains("/devtools/page/")) {
-            return CdpDriver.connectNewContext(wsUrl, options);
-        }
-        if (poolSize > 1) {
+        CdpDriver driver = CdpDriver.connectIsolated(wsUrl, options);
+        if (poolSize > 1 && !driver.ownsPage()) {
             logger.warn("pool size {} but webSocketUrl names a single page — all slots will drive the SAME tab."
                     + " Pass a browser-level endpoint (see /json/version) for isolated slots: {}", poolSize, wsUrl);
         }
-        return CdpDriver.connect(wsUrl, options);
+        return driver;
     }
 
     private void closeDriverQuietly(Driver driver) {

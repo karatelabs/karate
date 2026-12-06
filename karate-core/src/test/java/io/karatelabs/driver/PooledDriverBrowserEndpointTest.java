@@ -23,18 +23,17 @@
  */
 package io.karatelabs.driver;
 
-import io.karatelabs.http.HttpResponse;
-import io.karatelabs.http.HttpServer;
-import io.karatelabs.http.WsConnection;
-import net.minidev.json.JSONValue;
+import io.karatelabs.core.ScenarioRuntime;
+import io.karatelabs.core.TestUtils;
+import io.karatelabs.driver.cdp.CdpDriver;
+import io.karatelabs.driver.cdp.FakeCdpBrowser;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -48,170 +47,181 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class PooledDriverBrowserEndpointTest {
 
-    private static final String DEFAULT_CONTEXT = "D";
+    private static final String DEFAULT_CONTEXT = FakeCdpBrowser.DEFAULT_CONTEXT;
+    private static final Map<String, String> ONLY_T0 = Map.of("T0", DEFAULT_CONTEXT);
 
-    private final List<String> connections = Collections.synchronizedList(new ArrayList<>());
-    private final List<Map<String, Object>> received = Collections.synchronizedList(new ArrayList<>());
-    private final Map<String, String> targets = Collections.synchronizedMap(new LinkedHashMap<>());
-    private volatile boolean refuseContexts;
-    private int counter;
-    private HttpServer server;
+    private final FakeCdpBrowser browser = new FakeCdpBrowser().page("T0");
 
     @AfterEach
     void stop() {
-        if (server != null) {
-            server.stop();
-        }
+        browser.close();
     }
 
     @Test
     void browserUrlKeepsItsQueryString() {
-        String url = start() + "/devtools/browser/fake?token=abc";
+        String url = browser.start() + "/devtools/browser/fake?token=abc";
         Driver driver = new PooledDriverProvider(1).createDriver(config(url));
         driver.quit();
-        assertFalse(connections.isEmpty());
-        for (String connection : connections) {
-            assertTrue(connection.endsWith("?token=abc"), "connected without the token: " + connection);
-        }
+        assertEquals(List.of("/devtools/browser/fake?token=abc"), browser.sockets());
     }
 
     @Test
     void pooledDriversOnOneBrowserEndpointGetTheirOwnPageAndContext() {
-        String url = start() + "/some/path?token=abc";
+        String url = browser.start() + "/some/path?token=abc";
         PooledDriverProvider pool = new PooledDriverProvider(2);
         Driver first = pool.createDriver(config(url));
         Driver second = pool.createDriver(config(url));
-        List<Object> attached = paramsOf("Target.attachToTarget", "targetId");
-        assertEquals(2, new HashSet<>(attached).size(), "attached: " + attached);
-        assertFalse(attached.contains("T0"), "drove the pre-existing page: " + attached);
-        Set<String> contexts = new HashSet<>();
-        for (Object targetId : attached) {
-            contexts.add(targets.get(targetId));
-        }
-        assertEquals(2, contexts.size(), "contexts: " + contexts);
-        assertFalse(contexts.contains(DEFAULT_CONTEXT));
+        Set<String> contexts = assertOwnPages(2, true);
         first.quit();
         second.quit();
-        assertEquals(contexts, new HashSet<>(paramsOf("Target.disposeBrowserContext", "browserContextId")));
-        assertEquals(List.of("T0"), new ArrayList<>(targets.keySet()));
+        assertEquals(contexts, new HashSet<>(browser.paramsOf("Target.disposeBrowserContext", "browserContextId")));
+        assertEquals(List.of("T0"), new ArrayList<>(browser.targets().keySet()));
+        assertEquals(Set.of(), browser.contexts());
+        assertEquals(List.of("/some/path?token=abc", "/some/path?token=abc"), browser.sockets());
+    }
+
+    @Test
+    void browserUrlWithAPagePathInItsQueryStillGetsEachDriverItsOwnContext() {
+        String url = browser.start() + "/some/path?token=abc&from=/devtools/page/T0";
+        PooledDriverProvider pool = new PooledDriverProvider(2);
+        Driver first = pool.createDriver(config(url));
+        Driver second = pool.createDriver(config(url));
+        assertOwnPages(2, true);
+        first.quit();
+        second.quit();
+        assertEquals(ONLY_T0, browser.targets());
+        assertEquals(Set.of(), browser.contexts());
     }
 
     @Test
     void browserRefusingNewContextsStillGivesEachDriverItsOwnPage() {
-        refuseContexts = true;
-        String url = start() + "/some/path?token=abc";
+        browser.refuseContexts = true;
+        String url = browser.start() + "/some/path?token=abc";
         PooledDriverProvider pool = new PooledDriverProvider(2);
         Driver first = pool.createDriver(config(url));
         Driver second = pool.createDriver(config(url));
-        List<Object> attached = paramsOf("Target.attachToTarget", "targetId");
-        assertEquals(2, new HashSet<>(attached).size(), "attached: " + attached);
-        assertFalse(attached.contains("T0"), "drove the pre-existing page: " + attached);
+        assertOwnPages(2, false);
+        List<Object> attached = browser.paramsOf("Target.attachToTarget", "targetId");
         first.quit();
         second.quit();
-        assertEquals(new HashSet<>(attached), new HashSet<>(paramsOf("Target.closeTarget", "targetId")));
-        assertEquals(List.of("T0"), new ArrayList<>(targets.keySet()));
+        assertEquals(new HashSet<>(attached), new HashSet<>(browser.paramsOf("Target.closeTarget", "targetId")));
+        assertEquals(List.of("T0"), new ArrayList<>(browser.targets().keySet()));
+        assertEquals(2, browser.sockets().size());
     }
 
-    private String start() {
-        targets.put("T0", DEFAULT_CONTEXT);
-        server = HttpServer.builder()
-                .port(0)
-                .handler(request -> HttpResponse.text(404, ""))
-                .wsHandler((request, connection) -> {
-                    String path = request.getPath();
-                    Map<String, List<String>> params = request.getParams();
-                    connections.add(path + (params == null || params.isEmpty() ? ""
-                            : "?token=" + String.join(",", params.getOrDefault("token", List.of()))));
-                    boolean pageEndpoint = path.startsWith("/devtools/page/");
-                    connection.onMessage(text -> reply(connection, pageEndpoint, text));
-                })
-                .start();
-        return "ws://127.0.0.1:" + server.getPort();
+    @Test
+    void pageEndpointAtACustomPathIsDrivenAsGiven() {
+        String url = browser.pageEndpoint("/session", "T0").start() + "/session?token=abc";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        assertEquals(List.of(), browser.received("Target.createBrowserContext"));
+        assertEquals(List.of(), browser.received("Target.createTarget"));
+        assertEquals(List.of(), browser.received("Target.attachToTarget"));
+        assertEquals(Collections.singletonList(null), browser.sessionsOf("Page.enable"));
+        assertTrue(browser.answered("T0").contains("Page.enable"), "answered: " + browser.answered("T0"));
+        driver.quit();
+        assertEquals(ONLY_T0, browser.targets());
+        assertEquals(List.of("/session?token=abc"), browser.sockets());
+    }
+
+    @Test
+    void lastTabCloseKeepsAPooledDriverInItsOwnContext() {
+        String url = browser.start() + "/some/path?token=abc";
+        ScenarioRuntime runtime = TestUtils.run("* def a = 1");
+        PooledDriverProvider pool = new PooledDriverProvider(1);
+        Driver driver = pool.acquire(runtime, config(url));
+        String context = browser.contexts().iterator().next();
+        driver.close();
+        Map<String, String> afterClose = browser.targets();
+        pool.release(runtime, driver);
+        Driver reacquired = pool.acquire(runtime, config(url));
+        pool.release(runtime, reacquired);
+        pool.shutdown();
+        assertAll(
+                () -> assertSame(driver, reacquired),
+                () -> assertEquals(Set.of(DEFAULT_CONTEXT, context), new HashSet<>(afterClose.values()), "after close: " + afterClose),
+                () -> assertEquals(2, afterClose.size(), "after close: " + afterClose),
+                () -> assertEquals(List.of(context), browser.cookiesCleared()),
+                () -> assertEquals(ONLY_T0, browser.targets()),
+                () -> assertEquals(Set.of(), browser.contexts()),
+                () -> assertEquals(1, browser.sockets().size()));
+    }
+
+    @Test
+    void lastTabCloseInASharedContextNeverTakesAnotherDriversTab() {
+        browser.refuseContexts = true;
+        String url = browser.start() + "/some/path?token=abc";
+        PooledDriverProvider pool = new PooledDriverProvider(2);
+        Driver first = pool.createDriver(config(url));
+        Driver second = pool.createDriver(config(url));
+        List<Object> own = browser.paramsOf("Target.attachToTarget", "targetId");
+        first.close();
+        List<Object> attached = browser.paramsOf("Target.attachToTarget", "targetId");
+        Map<String, String> afterClose = browser.targets();
+        first.quit();
+        second.quit();
+        assertAll(
+                () -> assertEquals(3, attached.size(), "attached: " + attached),
+                () -> assertFalse(attached.subList(2, attached.size()).contains("T0"), "took the pre-existing page: " + attached),
+                () -> assertFalse(attached.subList(2, attached.size()).contains(own.get(1)), "took a sibling's page: " + attached),
+                () -> assertEquals(3, afterClose.size(), "after close: " + afterClose),
+                () -> assertEquals(ONLY_T0, browser.targets()));
+    }
+
+    @Test
+    void ownContextIsDisposedByTheBrowserWhenTheConnectionDrops() throws Exception {
+        String url = browser.start() + "/some/path?token=abc";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        assertEquals(List.of(true), browser.paramsOf("Target.createBrowserContext", "disposeOnDetach"));
+        ((CdpDriver) driver).getCdpClient().close();
+        for (int i = 0; i < 200 && !browser.contexts().isEmpty(); i++) {
+            Thread.sleep(10);
+        }
+        assertEquals(Set.of(), browser.contexts());
+        assertEquals(ONLY_T0, browser.targets());
+        driver.quit();
+    }
+
+    @Test
+    void browserRejectingDisposeOnDetachStillGivesTheDriverItsOwnContext() {
+        browser.refuseDisposeOnDetach = true;
+        String url = browser.start() + "/some/path?token=abc";
+        Driver driver = new PooledDriverProvider(1).createDriver(config(url));
+        assertEquals(Arrays.asList(true, null), browser.paramsOf("Target.createBrowserContext", "disposeOnDetach"));
+        assertOwnPages(1, true);
+        driver.quit();
+        assertEquals(ONLY_T0, browser.targets());
+        assertEquals(Set.of(), browser.contexts());
+    }
+
+    /**
+     * Each driver attached once, to a page no other driver has and that was not there before,
+     * and that page has answered a page-domain command.
+     *
+     * @return the browser contexts of those pages
+     */
+    private Set<String> assertOwnPages(int drivers, boolean ownContexts) {
+        List<Object> attached = browser.paramsOf("Target.attachToTarget", "targetId");
+        assertEquals(drivers, attached.size(), "attached: " + attached);
+        assertEquals(drivers, new HashSet<>(attached).size(), "attached: " + attached);
+        assertFalse(attached.contains("T0"), "drove the pre-existing page: " + attached);
+        Map<String, String> targets = browser.targets();
+        Set<String> contexts = new HashSet<>();
+        for (Object targetId : attached) {
+            contexts.add(targets.get(targetId));
+            List<String> answered = browser.answered((String) targetId);
+            assertTrue(answered.contains("Page.enable"), targetId + " answered: " + answered);
+        }
+        if (ownContexts) {
+            assertEquals(drivers, contexts.size(), "contexts: " + contexts);
+            assertFalse(contexts.contains(DEFAULT_CONTEXT));
+        } else {
+            assertEquals(Set.of(DEFAULT_CONTEXT), contexts);
+        }
+        return contexts;
     }
 
     private static Map<String, Object> config(String url) {
         return Map.of("webSocketUrl", url, "timeout", 2000);
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<Object> paramsOf(String method, String param) {
-        List<Object> values = new ArrayList<>();
-        synchronized (received) {
-            for (Map<String, Object> message : received) {
-                if (method.equals(message.get("method"))) {
-                    values.add(((Map<String, Object>) message.get("params")).get(param));
-                }
-            }
-        }
-        return values;
-    }
-
-    @SuppressWarnings("unchecked")
-    private synchronized void reply(WsConnection connection, boolean pageEndpoint, String text) {
-        Map<String, Object> message = (Map<String, Object>) JSONValue.parse(text);
-        received.add(message);
-        String method = (String) message.get("method");
-        Map<String, Object> params = (Map<String, Object>) message.getOrDefault("params", Map.of());
-        Object sessionId = message.get("sessionId");
-        Map<String, Object> response = new HashMap<>();
-        response.put("id", message.get("id"));
-        if (sessionId != null) {
-            response.put("sessionId", sessionId);
-        }
-        Map<String, Object> event = null;
-        if (sessionId == null && !pageEndpoint && !method.startsWith("Target.") && !method.startsWith("Browser.")) {
-            response.put("error", Map.of("code", -32601, "message", "'" + method + "' wasn't found"));
-        } else {
-            switch (method) {
-                case "Target.getTargets" -> {
-                    List<Map<String, Object>> infos = new ArrayList<>();
-                    targets.forEach((id, context) -> infos.add(Map.of("targetId", id, "type", "page",
-                            "url", "about:blank", "browserContextId", context)));
-                    response.put("result", Map.of("targetInfos", infos));
-                }
-                case "Target.createBrowserContext" -> {
-                    if (refuseContexts) {
-                        response.put("error", Map.of("code", -32000, "message", "Not allowed"));
-                    } else {
-                        response.put("result", Map.of("browserContextId", "C" + (++counter)));
-                    }
-                }
-                case "Target.createTarget" -> {
-                    String targetId = "T" + (++counter);
-                    targets.put(targetId, (String) params.getOrDefault("browserContextId", DEFAULT_CONTEXT));
-                    response.put("result", Map.of("targetId", targetId));
-                }
-                case "Target.attachToTarget" -> response.put("result", Map.of("sessionId", "S-" + params.get("targetId")));
-                case "Target.closeTarget" -> {
-                    targets.remove(params.get("targetId"));
-                    response.put("result", Map.of("success", true));
-                }
-                case "Target.disposeBrowserContext" -> {
-                    targets.values().removeIf(context -> context.equals(params.get("browserContextId")));
-                    response.put("result", Map.of());
-                }
-                case "Page.getFrameTree" -> response.put("result",
-                        Map.of("frameTree", Map.of("frame", Map.of("id", "F1", "loaderId", "L1"))));
-                case "Runtime.evaluate" -> response.put("result",
-                        Map.of("result", Map.of("type", "string", "value", "complete")));
-                case "Runtime.enable" -> {
-                    response.put("result", Map.of());
-                    Map<String, Object> created = new HashMap<>();
-                    created.put("method", "Runtime.executionContextCreated");
-                    created.put("params", Map.of("context", Map.of("id", 7,
-                            "auxData", Map.of("frameId", "F1", "isDefault", true))));
-                    if (sessionId != null) {
-                        created.put("sessionId", sessionId);
-                    }
-                    event = created;
-                }
-                default -> response.put("result", Map.of());
-            }
-        }
-        connection.send(JSONValue.toJSONString(response));
-        if (event != null) {
-            connection.send(JSONValue.toJSONString(event));
-        }
     }
 
 }

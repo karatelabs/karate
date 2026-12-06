@@ -23,17 +23,14 @@
  */
 package io.karatelabs.driver.cdp;
 
-import io.karatelabs.http.HttpResponse;
-import io.karatelabs.http.HttpServer;
-import io.karatelabs.http.WsConnection;
-import net.minidev.json.JSONValue;
+import io.karatelabs.driver.DriverException;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,87 +41,101 @@ import static org.junit.jupiter.api.Assertions.*;
 class CdpDriverBrowserEndpointTest {
 
     private static final String SESSION = "S1";
+    private static final String BROWSER = "/devtools/browser/fake";
 
-    private final List<Map<String, Object>> received = Collections.synchronizedList(new ArrayList<>());
+    private final FakeCdpBrowser browser = new FakeCdpBrowser();
+    private CdpDriver driver;
+
+    @AfterEach
+    void stop() {
+        if (driver != null) {
+            driver.quit();
+        }
+        browser.close();
+    }
+
+    private static CdpDriverOptions options(int timeout) {
+        return CdpDriverOptions.builder().timeout(timeout).build();
+    }
 
     @Test
     void browserLevelEndpointDrivesAnAttachedPageSession() {
-        HttpServer server = HttpServer.builder()
-                .port(0)
-                .handler(request -> HttpResponse.text(404, ""))
-                .wsHandler((request, connection) -> connection.onMessage(text -> reply(connection, text)))
-                .start();
-        CdpDriver driver = null;
-        try {
-            String url = "ws://127.0.0.1:" + server.getPort() + "/devtools/browser/fake";
-            driver = CdpDriver.connect(url, CdpDriverOptions.builder().timeout(2000).build());
-            assertEquals(List.of(SESSION), sessionsOf("Page.enable"));
-            assertEquals(List.of(SESSION), sessionsOf("Runtime.enable"));
-            assertEquals(List.of("T1"), driver.getPages());
-        } finally {
-            if (driver != null) {
-                driver.quit();
-            }
-            server.stop();
-        }
+        String url = browser.page("T1").start() + BROWSER;
+        driver = CdpDriver.connect(url, options(2000));
+        assertEquals(List.of(SESSION), browser.sessionsOf("Page.enable"));
+        assertEquals(List.of(SESSION), browser.sessionsOf("Runtime.enable"));
+        assertEquals(List.of("T1"), driver.getPages());
+        assertTrue(browser.answered("T1").contains("Page.enable"), "answered: " + browser.answered("T1"));
+        driver.quit();
+        assertEquals(List.of(BROWSER), browser.sockets());
+        assertEquals(Map.of("T1", FakeCdpBrowser.DEFAULT_CONTEXT), browser.targets());
     }
 
-    private List<Object> sessionsOf(String method) {
-        List<Object> sessions = new ArrayList<>();
-        synchronized (received) {
-            for (Map<String, Object> message : received) {
-                if (method.equals(message.get("method"))) {
-                    sessions.add(message.get("sessionId"));
-                }
-            }
-        }
-        return sessions;
+    @Test
+    void blankTabOpenedOnABrowserWithNoPageIsClosedOnQuit() {
+        driver = CdpDriver.connect(browser.start() + BROWSER, options(2000));
+        Set<String> opened = browser.targets().keySet();
+        assertEquals(1, opened.size(), "opened: " + opened);
+        String tab = opened.iterator().next();
+        assertTrue(browser.answered(tab).contains("Page.enable"), "answered: " + browser.answered(tab));
+        driver.quit();
+        assertEquals(Map.of(), browser.targets());
+        assertEquals(List.of(BROWSER), browser.sockets());
     }
 
-    @SuppressWarnings("unchecked")
-    private void reply(WsConnection connection, String text) {
-        Map<String, Object> message = (Map<String, Object>) JSONValue.parse(text);
-        received.add(message);
-        String method = (String) message.get("method");
-        Object sessionId = message.get("sessionId");
-        Map<String, Object> response = new HashMap<>();
-        response.put("id", message.get("id"));
-        if (sessionId != null) {
-            response.put("sessionId", sessionId);
+    @Test
+    void tabThatReplacesAClosedOwnTabIsClosedOnQuit() {
+        driver = CdpDriver.connect(browser.start() + BROWSER, options(2000));
+        String first = browser.targets().keySet().iterator().next();
+        driver.close();
+        Set<String> open = browser.targets().keySet();
+        assertEquals(1, open.size(), "open: " + open);
+        String replacement = open.iterator().next();
+        assertNotEquals(first, replacement);
+        assertTrue(browser.answered(replacement).contains("Page.enable"), "answered: " + browser.answered(replacement));
+        driver.quit();
+        assertEquals(Map.of(), browser.targets());
+    }
+
+    @Test
+    void pageEndpointThatFailsItsFrameTreeIsNotSwappedForAnotherPage() {
+        browser.frameTreeError = Map.of("code", -32000, "message", "Internal error");
+        String url = browser.page("T1").page("T2").start() + "/devtools/page/T2";
+        driver = CdpDriver.connect(url, options(1000));
+        assertEquals(List.of(), browser.received("Target.attachToTarget"));
+        assertEquals(List.of(), browser.answered("T1"));
+        assertTrue(browser.answered("T2").contains("Page.enable"), "answered: " + browser.answered("T2"));
+    }
+
+    @Test
+    void pageEndpointWithAQueryStringStillNamesItsPage() {
+        String url = browser.page("T1").page("T2").start() + "/devtools/page/T2?token=abc";
+        driver = CdpDriver.connect(url, options(2000));
+        assertEquals(List.of("T1", "T2"), driver.getPages());
+        driver.close();
+        assertEquals(Set.of("T1"), browser.targets().keySet());
+    }
+
+    @Test
+    void driverThatFailsToInitializeClosesItsTabAndItsSocket() throws Exception {
+        browser.refuseAttach = true;
+        String url = browser.start() + BROWSER;
+        int active = activeDrivers();
+        assertThrows(DriverException.class, () -> CdpDriver.connect(url, options(2000)));
+        for (int i = 0; i < 200 && browser.openSockets() > 0; i++) {
+            Thread.sleep(10);
         }
-        Map<String, Object> event = null;
-        if (sessionId == null) {
-            switch (method) {
-                case "Target.getTargets" -> response.put("result", Map.of("targetInfos", List.of(
-                        Map.of("targetId", "T1", "type", "page", "url", "about:blank", "browserContextId", "C1"))));
-                case "Target.attachToTarget" -> response.put("result", Map.of("sessionId", SESSION));
-                default -> {
-                    if (method.startsWith("Target.") || method.startsWith("Browser.")) {
-                        response.put("result", Map.of());
-                    } else {
-                        response.put("error", Map.of("code", -32601, "message", "'" + method + "' wasn't found"));
-                    }
-                }
-            }
-        } else {
-            switch (method) {
-                case "Page.getFrameTree" -> response.put("result",
-                        Map.of("frameTree", Map.of("frame", Map.of("id", "F1", "loaderId", "L1"))));
-                case "Runtime.evaluate" -> response.put("result",
-                        Map.of("result", Map.of("type", "string", "value", "complete")));
-                case "Runtime.enable" -> {
-                    response.put("result", Map.of());
-                    event = Map.of("method", "Runtime.executionContextCreated", "sessionId", sessionId,
-                            "params", Map.of("context", Map.of("id", 7,
-                                    "auxData", Map.of("frameId", "F1", "isDefault", true))));
-                }
-                default -> response.put("result", Map.of());
-            }
-        }
-        connection.send(JSONValue.toJSONString(response));
-        if (event != null) {
-            connection.send(JSONValue.toJSONString(event));
-        }
+        assertAll(
+                () -> assertEquals(1, browser.received("Target.createTarget").size()),
+                () -> assertEquals(Map.of(), browser.targets(), "tabs left open"),
+                () -> assertEquals(0, browser.openSockets(), "sockets left open"),
+                () -> assertEquals(active, activeDrivers(), "drivers registered"));
+    }
+
+    private static int activeDrivers() throws Exception {
+        Field active = CdpDriver.class.getDeclaredField("ACTIVE");
+        active.setAccessible(true);
+        return ((Set<?>) active.get(null)).size();
     }
 
 }

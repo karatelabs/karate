@@ -205,13 +205,17 @@ public class CdpDriver implements Driver {
     // Tab/target tracking for close() support
     private String currentTargetId;
 
-    // Set only by connectNewContext(): the incognito browser context this driver owns
-    // outright, or — when the browser refuses new contexts — the tab it created in the
-    // default one; disposed / closed at quit(). Null for a driver that launched its own
-    // browser (process isolation already) or that merely attached to a caller-supplied
-    // page (the caller owns that tab's lifetime).
+    // What this driver created in a browser it did not launch, disposed / closed at quit():
+    // the incognito browser context of a connectNewContext() driver, or the tabs a driver
+    // opened in a context it does not own — when the browser refuses new contexts, or has
+    // no page to attach to. Empty for a driver that launched its own browser (process
+    // isolation already) or that merely attached to an existing page (whoever opened that
+    // tab owns its lifetime).
     private volatile String ownedBrowserContextId;
-    private volatile String ownedTargetId;
+    private final Set<String> ownedTargetIds = ConcurrentHashMap.newKeySet();
+    // A connectNewContext() driver the browser refused a context: sibling drivers' tabs
+    // live in the same context, so close() never moves to a tab this driver did not open.
+    private volatile boolean sharesContext;
 
     // The browser context this driver's tab LIVES in — resolved at init for every driver,
     // however it was created, and independent of ownedBrowserContextId (which is only set
@@ -461,32 +465,39 @@ public class CdpDriver implements Driver {
         }
     }
 
-    private CdpDriver(CdpLauncher launcher, CdpDriverOptions options) {
+    private CdpDriver(CdpLauncher launcher, CdpClient cdp, String targetId, CdpDriverOptions options) {
         this.launcher = launcher;
         this.options = options;
-        this.cdp = CdpClient.connect(launcher.getWebSocketUrl(), options.getTimeoutDuration());
-        this.currentTargetId = extractTargetIdFromUrl(launcher.getWebSocketUrl());
-        ACTIVE.add(this);
-        initialize();
+        this.cdp = cdp;
+        this.currentTargetId = targetId;
     }
 
-    private CdpDriver(String webSocketUrl, CdpDriverOptions options) {
-        this.launcher = null;
-        this.options = options;
-        this.cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
-        this.currentTargetId = extractTargetIdFromUrl(webSocketUrl);
+    /**
+     * Initialize, and only then register the driver. One that fails on the way is quit,
+     * which closes what it created and its connection.
+     *
+     * @param ownPage the connection is browser-level and the driver takes a page of its own
+     */
+    private CdpDriver ready(boolean ownPage) {
+        try {
+            if (ownPage) {
+                createOwnPage();
+            }
+            initialize();
+        } catch (RuntimeException | Error e) {
+            try {
+                quit();
+            } catch (RuntimeException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
         ACTIVE.add(this);
-        initialize();
+        return this;
     }
 
-    private CdpDriver(CdpClient browser, String targetId, CdpDriverOptions options) {
-        this.launcher = null;
-        this.options = options;
-        this.cdp = browser;
-        attachToTarget(targetId);
-        ACTIVE.add(this);
-        initialize();
-    }
+    private static final String PAGE_PATH = "/devtools/page/";
+    private static final String BROWSER_PATH = "/devtools/browser/";
 
     /**
      * Extract the targetId from a page-specific WebSocket URL.
@@ -505,13 +516,26 @@ public class CdpDriver implements Driver {
             return null;
         }
         // Format: ws://host:port/devtools/page/<targetId>
-        int pageIndex = webSocketUrl.indexOf("/devtools/page/");
+        String path = endpointPath(webSocketUrl);
+        int pageIndex = path.indexOf(PAGE_PATH);
         if (pageIndex != -1) {
-            return webSocketUrl.substring(pageIndex + "/devtools/page/".length());
+            return path.substring(pageIndex + PAGE_PATH.length());
         }
         // Browser-level URL format: ws://host:port/devtools/browser/<browserId>
         // In this case, we don't have a specific targetId
         return null;
+    }
+
+    // The endpoint without its query and fragment: a token there can spell anything,
+    // including the path of the other kind of endpoint.
+    private static String endpointPath(String webSocketUrl) {
+        for (int i = 0; i < webSocketUrl.length(); i++) {
+            char c = webSocketUrl.charAt(i);
+            if (c == '?' || c == '#') {
+                return webSocketUrl.substring(0, i);
+            }
+        }
+        return webSocketUrl;
     }
 
     /**
@@ -519,7 +543,15 @@ public class CdpDriver implements Driver {
      */
     public static CdpDriver start(CdpDriverOptions options) {
         CdpLauncher launcher = CdpLauncher.start(options);
-        return new CdpDriver(launcher, options);
+        String webSocketUrl = launcher.getWebSocketUrl();
+        CdpClient cdp;
+        try {
+            cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
+        } catch (RuntimeException | Error e) {
+            launcher.closeAndWait();
+            throw e;
+        }
+        return new CdpDriver(launcher, cdp, extractTargetIdFromUrl(webSocketUrl), options).ready(false);
     }
 
     /**
@@ -547,7 +579,8 @@ public class CdpDriver implements Driver {
      * Connect to an existing browser with options.
      */
     public static CdpDriver connect(String webSocketUrl, CdpDriverOptions options) {
-        return new CdpDriver(webSocketUrl, options);
+        CdpClient cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
+        return new CdpDriver(null, cdp, extractTargetIdFromUrl(webSocketUrl), options).ready(false);
     }
 
     /**
@@ -580,54 +613,118 @@ public class CdpDriver implements Driver {
      */
     public static CdpDriver connectNewContext(String browserWebSocketUrl, CdpDriverOptions options) {
         CdpClient browser = CdpClient.connect(browserWebSocketUrl, options.getTimeoutDuration());
-        String contextId = null;
-        String targetId = null;
-        try {
-            CdpResponse context = browser.browserMethod("Target.createBrowserContext").send();
-            contextId = context.getResultAsString("browserContextId");
-            if (contextId == null) {
-                logger.warn("browser refused a new browser context ({}), the driver's tab will share the default"
-                        + " context's cookies with other drivers on this browser", context.getErrorMessage());
+        return new CdpDriver(null, browser, null, options).ready(true);
+    }
+
+    /**
+     * Connect a driver that shares its browser with other drivers, whichever kind of
+     * endpoint it is given: a browser-level one as {@link #connectNewContext}, a page-level
+     * one as {@link #connect(String, CdpDriverOptions)} — that page, driven as given.
+     * <p>
+     * The kind is read off the path when it is Chrome's own ({@code /devtools/browser/<id>},
+     * {@code /devtools/page/<id>}). Any other endpoint is asked, on the one connection that
+     * then drives it: only a page-level endpoint has a Page domain on its root session.
+     * </p>
+     */
+    public static CdpDriver connectIsolated(String webSocketUrl, CdpDriverOptions options) {
+        String path = endpointPath(webSocketUrl);
+        if (path.contains(PAGE_PATH)) {
+            return connect(webSocketUrl, options);
+        }
+        CdpClient cdp = CdpClient.connect(webSocketUrl, options.getTimeoutDuration());
+        boolean browser = path.contains(BROWSER_PATH);
+        if (!browser) {
+            try {
+                browser = isMethodNotFound(cdp.browserMethod("Page.getFrameTree").send());
+            } catch (RuntimeException | Error e) {
+                cdp.close();
+                throw e;
             }
-            CdpMessage create = browser.browserMethod("Target.createTarget").param("url", "about:blank");
-            if (contextId != null) {
-                create.param("browserContextId", contextId);
-            }
-            CdpResponse created = create.send();
-            targetId = created.getResultAsString("targetId");
-            if (targetId == null) {
-                throw new DriverException("browser did not create a target: " + created.getErrorMessage());
-            }
-            CdpDriver driver = new CdpDriver(browser, targetId, options);
-            driver.ownedBrowserContextId = contextId;
-            driver.ownedTargetId = contextId == null ? targetId : null;
-            logger.debug("created driver in browser context {} target {}", contextId, targetId);
-            return driver;
-        } catch (RuntimeException e) {
-            // Never leave an orphan context or tab behind on a half-built driver — a context
-            // pins its storage partition for the life of the browser.
-            disposeOwned(browser, contextId, contextId == null ? targetId : null);
-            browser.close();
-            throw e;
+        }
+        return new CdpDriver(null, cdp, null, options).ready(browser);
+    }
+
+    /**
+     * Whether this driver drives a page it created, rather than one it was pointed at.
+     */
+    public boolean ownsPage() {
+        return ownedBrowserContextId != null || !ownedTargetIds.isEmpty();
+    }
+
+    // JSON-RPC "method not found": a browser-level endpoint's answer to a Page command
+    // on its root session.
+    private static boolean isMethodNotFound(CdpResponse response) {
+        Integer code = response.getErrorCode();
+        return code != null && code == -32601;
+    }
+
+    /**
+     * A page of this driver's own on a browser-level connection, in a browser context of
+     * its own when the browser allows one.
+     */
+    private void createOwnPage() {
+        // disposeOnDetach: the browser disposes the context if this connection drops
+        // before quit() can. An endpoint that rejects the parameter may still allow a context.
+        CdpResponse context = cdp.browserMethod("Target.createBrowserContext")
+                .param("disposeOnDetach", true)
+                .send();
+        if (context.isError()) {
+            context = cdp.browserMethod("Target.createBrowserContext").send();
+        }
+        ownedBrowserContextId = context.getResultAsString("browserContextId");
+        if (ownedBrowserContextId == null) {
+            logger.warn("browser refused a new browser context ({}), the driver's tab will share the default"
+                    + " context's cookies with other drivers on this browser", context.getErrorMessage());
+            sharesContext = true;
+        }
+        String targetId = createBlankTab(sharesContext);
+        logger.debug("created driver in browser context {} target {}", ownedBrowserContextId, targetId);
+        attachToTarget(targetId);
+    }
+
+    /**
+     * A blank tab in the owned browser context, else in the browser's default one.
+     *
+     * @param owned a tab outside an owned context that quit() is to close
+     */
+    private String createBlankTab(boolean owned) {
+        CdpMessage create = cdp.browserMethod("Target.createTarget").param("url", "about:blank");
+        if (ownedBrowserContextId != null) {
+            create.param("browserContextId", ownedBrowserContextId);
+        }
+        CdpResponse created = create.send();
+        String targetId = created.getResultAsString("targetId");
+        if (targetId == null) {
+            throw new DriverException("browser did not create a target: " + created.getErrorMessage());
+        }
+        if (owned) {
+            ownedTargetIds.add(targetId);
+        }
+        return targetId;
+    }
+
+    private void disposeOwned() {
+        if (ownedBrowserContextId != null) {
+            dispose("Target.disposeBrowserContext", "browserContextId", ownedBrowserContextId);
+        }
+        for (String targetId : ownedTargetIds) {
+            dispose("Target.closeTarget", "targetId", targetId);
         }
     }
 
-    private static void disposeOwned(CdpClient browser, String contextId, String targetId) {
+    private void dispose(String method, String param, String id) {
         try {
-            if (contextId != null) {
-                browser.browserMethod("Target.disposeBrowserContext")
-                        .param("browserContextId", contextId)
-                        .timeout(OWNED_DISPOSE_TIMEOUT).send();
-                logger.debug("disposed browser context: {}", contextId);
-            } else if (targetId != null) {
-                browser.browserMethod("Target.closeTarget")
-                        .param("targetId", targetId)
-                        .timeout(OWNED_DISPOSE_TIMEOUT).send();
-                logger.debug("closed target: {}", targetId);
+            CdpResponse response = cdp.browserMethod(method)
+                    .param(param, id)
+                    .timeout(OWNED_DISPOSE_TIMEOUT)
+                    .send();
+            if (response.isError()) {
+                logger.warn("{} failed for {}: {}", method, id, response.getErrorMessage());
+            } else {
+                logger.debug("{}: {}", method, id);
             }
         } catch (Exception e) {
-            // Best-effort: a browser already going down takes its contexts with it.
-            logger.debug("could not dispose browser context {} / target {}: {}", contextId, targetId, e.getMessage());
+            logger.warn("{} failed for {}: {}", method, id, e.getMessage());
         }
     }
 
@@ -644,7 +741,7 @@ public class CdpDriver implements Driver {
         // CRITICAL: Get main frame ID FIRST - needed by event handlers
         // This works without Page.enable and ensures handlers can filter by frame
         CdpResponse frameResponse = cdp.method("Page.getFrameTree").send();
-        if (frameResponse.isError() && cdp.getSessionId() == null) {
+        if (cdp.getSessionId() == null && isMethodNotFound(frameResponse)) {
             // A browser-level endpoint has no Page domain of its own.
             attachToPageTarget();
             frameResponse = cdp.method("Page.getFrameTree").send();
@@ -753,9 +850,7 @@ public class CdpDriver implements Driver {
             }
         }
         if (targetId == null) {
-            targetId = cdp.browserMethod("Target.createTarget")
-                    .param("url", "about:blank")
-                    .send().getResultAsString("targetId");
+            targetId = createBlankTab(true);
         }
         attachToTarget(targetId);
     }
@@ -1196,6 +1291,7 @@ public class CdpDriver implements Driver {
             String targetId = event.get("targetId");
             if (targetId == null) return;
             knownTargetIds.remove(targetId);
+            ownedTargetIds.remove(targetId);
             openedTargets.removeIf(entry -> targetId.equals(entry.get("targetId")));
             CompletableFuture<Void> removal = pendingTargetRemovals.remove(targetId);
             if (removal != null) {
@@ -2812,10 +2908,10 @@ public class CdpDriver implements Driver {
             mainContextReady.completeExceptionally(new DriverException("driver quit"));
         }
 
-        // Dispose the context (or tab) we own, over the browser-level connection it was
+        // Dispose the context (or tabs) we own, over the browser-level connection it was
         // created on. This is what keeps tabs from accumulating: a pool churns through far
         // more drivers than its size, and each one would otherwise leak a live renderer.
-        disposeOwned(cdp, ownedBrowserContextId, ownedTargetId);
+        disposeOwned();
 
         // Close CDP connection
         if (cdp != null) {
@@ -2856,7 +2952,7 @@ public class CdpDriver implements Driver {
 
         String nextTarget = null;
         for (String pageId : allPages) {
-            if (!pageId.equals(targetToClose)) {
+            if (!pageId.equals(targetToClose) && (!sharesContext || ownedTargetIds.contains(pageId))) {
                 nextTarget = pageId;
                 break;
             }
@@ -2865,17 +2961,15 @@ public class CdpDriver implements Driver {
 
         if (nextTarget == null) {
             // Last tab - create a blank page to keep browser alive
-            // Uses browserMethod() because Target.createTarget is browser-level
-            CdpResponse response = cdp.browserMethod("Target.createTarget")
-                    .param("url", "about:blank")
-                    .send();
-            nextTarget = response.getResult("targetId");
-            logger.debug("close() - created blank tab: {}", nextTarget);
-            if (nextTarget == null) {
-                logger.warn("failed to create blank tab, quitting driver");
+            // It takes the place of an owned tab as the one quit() closes
+            try {
+                nextTarget = createBlankTab(sharesContext || ownedTargetIds.contains(targetToClose));
+            } catch (DriverException e) {
+                logger.warn("failed to create blank tab, quitting driver: {}", e.getMessage());
                 quit();
                 return;
             }
+            logger.debug("close() - created blank tab: {}", nextTarget);
         }
 
         // Switch to another tab first (establishes new session)
@@ -2888,10 +2982,13 @@ public class CdpDriver implements Driver {
         CompletableFuture<Void> removed = new CompletableFuture<>();
         pendingTargetRemovals.put(targetToClose, removed);
         try {
-            cdp.browserMethod("Target.closeTarget")
+            CdpResponse closed = cdp.browserMethod("Target.closeTarget")
                     .param("targetId", targetToClose)
                     .send();
             logger.debug("close() - closed: {}", targetToClose);
+            if (!closed.isError()) {
+                ownedTargetIds.remove(targetToClose);
+            }
             waitForTargetRemoved(targetToClose, removed);
         } finally {
             pendingTargetRemovals.remove(targetToClose);

@@ -102,7 +102,12 @@ public class CdpClient {
                 .build();
         WsClient ws = WsClient.connect(options);
         CdpClient client = new CdpClient(ws, defaultTimeout, frameRouter, frameThread);
-        client.waitForReady();
+        try {
+            client.waitForReady();
+        } catch (RuntimeException e) {
+            client.close();
+            throw e;
+        }
         return client;
     }
 
