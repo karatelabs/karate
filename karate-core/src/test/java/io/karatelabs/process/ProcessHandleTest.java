@@ -29,9 +29,13 @@ import org.junit.jupiter.api.condition.OS;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 class ProcessHandleTest {
 
@@ -174,12 +178,15 @@ class ProcessHandleTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
-    void testForcedCloseEndsAProcessThatIgnoredAGracefulClose() {
-        ProcessHandle handle = ProcessHandle.start(ProcessBuilder.create()
+    void testForcedCloseEndsAProcessThatIgnoredAGracefulClose() throws InterruptedException {
+        CountDownLatch ready = new CountDownLatch(1);
+        ProcessHandle handle = ProcessHandle.create(ProcessBuilder.create()
                 .args("sh", "-c", "trap '' TERM; echo ready; while :; do sleep 0.1; done")
                 .build());
+        handle.onStdOut(line -> ready.countDown());
+        handle.start();
         try {
-            handle.waitForOutput(line -> line.contains("ready"), 5000);
+            assertTrue(ready.await(5, TimeUnit.SECONDS), "the process never installed its trap");
             handle.close();
             assertThrows(RuntimeException.class, () -> handle.waitSync(300));
             assertTrue(handle.isAlive(), "ended by the graceful close it was to ignore");
@@ -189,6 +196,30 @@ class ProcessHandleTest {
                     () -> assertFalse(handle.isAlive(), "still alive after the forced close"));
         } finally {
             java.lang.ProcessHandle.of(handle.getPid()).ifPresent(java.lang.ProcessHandle::destroyForcibly);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testExitIsSeenWhileTheCommonPoolIsBusy() throws InterruptedException {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch idle = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < 2 * Math.max(1, ForkJoinPool.getCommonPoolParallelism()); i++) {
+                ForkJoinPool.commonPool().execute(() -> {
+                    try {
+                        release.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+            ForkJoinPool.commonPool().execute(idle::countDown);
+            assumeFalse(idle.await(200, TimeUnit.MILLISECONDS), "the common pool still had a free worker");
+            ProcessHandle handle = ProcessHandle.start(ProcessBuilder.create().args("echo", "done").build());
+            assertEquals(0, handle.waitSync(5000));
+        } finally {
+            release.countDown();
         }
     }
 

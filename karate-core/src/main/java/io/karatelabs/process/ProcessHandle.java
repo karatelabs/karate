@@ -225,21 +225,22 @@ public class ProcessHandle implements SimpleObject {
     }
 
     private void startExitWaiter() {
-        // Not a task on the executor: close() shuts that down, and a process that outlives
-        // a graceful close still has an exit to report.
-        process.onExit().whenComplete((exited, error) -> {
-            if (error != null) {
-                exitFuture.completeExceptionally(error);
-            } else {
-                int code = exited.exitValue();
+        // A thread of its own, not a task on the executor: close() shuts that down, and a
+        // process that outlives a graceful close still has an exit to report.
+        Thread.ofVirtual().name("process-exit-waiter").start(() -> {
+            try {
+                int code = process.waitFor();
                 exitCode = code;
                 exitFuture.complete(code);
                 logger.debug("process exited with code: {}", code);
+            } catch (Exception e) {
+                exitFuture.completeExceptionally(e);
+            } finally {
+                // Drop from the shutdown-hook registry as soon as the OS reports exit,
+                // even if close() is never called — keeps the set from growing unbounded
+                // over a long-lived JVM. close() also removes; remove() is idempotent.
+                LIVE_HANDLES.remove(this);
             }
-            // Drop from the shutdown-hook registry as soon as the OS reports exit,
-            // even if close() is never called — keeps the set from growing unbounded
-            // over a long-lived JVM. close() also removes; remove() is idempotent.
-            LIVE_HANDLES.remove(this);
         });
     }
 
