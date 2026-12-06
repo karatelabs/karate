@@ -864,7 +864,7 @@ corrupt each other**. How that is achieved depends on how the driver reaches a b
 | `createDriver` path | Isolation | Notes |
 |---|---|---|
 | `CdpDriver.start()` (no `webSocketUrl`) | Own browser **process** | Default. Strongest, heaviest. |
-| `CdpDriver.connectNewContext(browserUrl)` | Own **incognito browser context** | Use for a shared browser. Own cookie jar + storage. |
+| `CdpDriver.connectNewContext(browserUrl)` | Own **incognito browser context** | Any `webSocketUrl` that is not `/devtools/page/…` — local `/devtools/browser/<id>` or a hosted `wss://host/path?token=…`, used as given. Own page + cookie jar + storage, driven over a flattened session. A browser refusing new contexts gets an own page in the default context. |
 | `CdpDriver.connect(pageUrl)` | **None** | Caller named a specific tab and owns it. |
 
 **A tab is not an isolation boundary.** Tabs in the browser's default context share one

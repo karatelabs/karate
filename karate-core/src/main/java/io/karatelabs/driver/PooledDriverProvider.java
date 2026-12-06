@@ -440,8 +440,10 @@ public class PooledDriverProvider implements DriverProvider {
      * <p>
      * With no {@code webSocketUrl} each pooled driver launches its own browser process,
      * so slots are isolated by construction. Against a SHARED browser the isolation has
-     * to be asked for: a browser-level endpoint gets each slot its own incognito context
-     * via {@link CdpDriver#connectNewContext}, because pooled slots sharing one browser
+     * to be asked for: any endpoint that does not name a page ({@code /devtools/browser/<id>},
+     * or a hosted provider's {@code wss://host/any/path?token=...}) gets each slot its own
+     * page in its own incognito context via {@link CdpDriver#connectNewContext}, because
+     * pooled slots sharing one browser
      * context share its cookie jar, and the per-acquire {@code clearCookies()} in
      * {@link #resetDriver} is context-wide — one slot resetting would wipe the cookies of
      * every other slot mid-scenario.
@@ -464,7 +466,7 @@ public class PooledDriverProvider implements DriverProvider {
         if (wsUrl == null || wsUrl.isEmpty()) {
             return CdpDriver.start(options);
         }
-        if (wsUrl.contains("/devtools/browser/")) {
+        if (!wsUrl.contains("/devtools/page/")) {
             return CdpDriver.connectNewContext(wsUrl, options);
         }
         if (poolSize > 1) {
