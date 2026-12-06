@@ -25,7 +25,10 @@ package io.karatelabs.common;
 
 import org.w3c.dom.*;
 import org.xml.sax.EntityResolver;
+import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.SAXParseException;
 
 import javax.xml.XMLConstants;
 import javax.xml.namespace.NamespaceContext;
@@ -41,6 +44,7 @@ import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathExpression;
 import javax.xml.xpath.XPathExpressionException;
 import javax.xml.xpath.XPathFactory;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -154,6 +158,83 @@ public class Xml {
             return new InputSource(new StringReader(""));
         }
 
+    }
+
+    public static final int STRICT_MAX_BYTES = 16 * 1024 * 1024;
+    public static final int STRICT_MAX_DEPTH = 256;
+
+    /** Why {@link #parseStrict} refused a document; {@code line} and {@code column} are -1 where unknown. */
+    public static class StrictParseException extends RuntimeException {
+
+        public final int line;
+        public final int column;
+
+        StrictParseException(String message, int line, int column, Throwable cause) {
+            super(message, cause);
+            this.line = line;
+            this.column = column;
+        }
+
+    }
+
+    public static Document parseStrict(byte[] bytes) {
+        return parseStrict(bytes, STRICT_MAX_BYTES, STRICT_MAX_DEPTH);
+    }
+
+    /**
+     * A namespace-aware parse of bytes, the encoding read from the BOM and the XML declaration only. A DOCTYPE is
+     * refused, external entities and XInclude are off and external access is empty, so no document is fetched.
+     */
+    public static Document parseStrict(byte[] bytes, int maxBytes, int maxDepth) {
+        if (bytes == null || bytes.length == 0) {
+            throw new StrictParseException("no content", -1, -1, null);
+        }
+        if (bytes.length > maxBytes) {
+            throw new StrictParseException("exceeds " + maxBytes + " bytes", -1, -1, null);
+        }
+        DocumentBuilderFactory factory = documentBuilderFactory();
+        factory.setNamespaceAware(true);
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
+        DocumentBuilder builder;
+        try {
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+            factory.setAttribute("jdk.xml.maxElementDepth", String.valueOf(maxDepth));
+            builder = factory.newDocumentBuilder();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        builder.setErrorHandler(new ErrorHandler() {
+            @Override
+            public void warning(SAXParseException e) {
+            }
+
+            @Override
+            public void error(SAXParseException e) throws SAXException {
+                throw e;
+            }
+
+            @Override
+            public void fatalError(SAXParseException e) throws SAXException {
+                throw e;
+            }
+        });
+        builder.setEntityResolver((publicId, systemId) -> {
+            throw new SAXException("external entity refused");
+        });
+        try {
+            return builder.parse(new InputSource(new ByteArrayInputStream(bytes)));
+        } catch (SAXParseException e) {
+            throw new StrictParseException("not accepted", e.getLineNumber(), e.getColumnNumber(), e);
+        } catch (Exception e) {
+            throw new StrictParseException("not accepted", -1, -1, e);
+        }
     }
 
     public static Document fromMap(Map<String, Object> map) {
