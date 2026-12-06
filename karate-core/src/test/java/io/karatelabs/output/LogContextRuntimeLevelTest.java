@@ -40,6 +40,8 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -58,9 +60,7 @@ class LogContextRuntimeLevelTest {
     private Logger karateParent;
     private Logger httpLogger;
     private Logger runtimeLogger;
-    private Level origParent;
-    private Level origHttp;
-    private Level origRuntime;
+    private final Map<String, Level> origLevels = new LinkedHashMap<>();
 
     private OutputStreamAppender<ILoggingEvent> appender;
     private ByteArrayOutputStream consoleOut;
@@ -70,12 +70,14 @@ class LogContextRuntimeLevelTest {
         karateParent = (Logger) LoggerFactory.getLogger("karate");
         httpLogger = (Logger) LoggerFactory.getLogger("karate.http");
         runtimeLogger = (Logger) LoggerFactory.getLogger("karate.runtime");
-        origParent = karateParent.getLevel();
-        origHttp = httpLogger.getLevel();
-        origRuntime = runtimeLogger.getLevel();
+        LoggerContext ctx = (LoggerContext) LoggerFactory.getILoggerFactory();
+        // every category setRuntimeLogLevel fans out to, so none stays OFF for later test classes
+        for (String name : new String[]{"karate", "karate.runtime", "karate.http", "karate.mock",
+                "karate.server", "karate.scenario", "karate.console", "io.karatelabs"}) {
+            origLevels.put(name, ctx.getLogger(name).getLevel());
+        }
 
         consoleOut = new ByteArrayOutputStream();
-        LoggerContext ctx = (LoggerContext) LoggerFactory.getILoggerFactory();
         PatternLayoutEncoder encoder = new PatternLayoutEncoder();
         encoder.setContext(ctx);
         encoder.setPattern("%level %msg%n");
@@ -94,9 +96,8 @@ class LogContextRuntimeLevelTest {
     void tearDown() {
         httpLogger.detachAppender(appender);
         appender.stop();
-        karateParent.setLevel(origParent);
-        httpLogger.setLevel(origHttp);
-        runtimeLogger.setLevel(origRuntime);
+        LoggerContext ctx = (LoggerContext) LoggerFactory.getILoggerFactory();
+        origLevels.forEach((name, level) -> ctx.getLogger(name).setLevel(level));
         LogContext.clear();
     }
 
