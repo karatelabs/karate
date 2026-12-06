@@ -351,14 +351,11 @@ public class ServerRequestHandler implements Function<HttpRequest, HttpResponse>
     private HttpResponse handleStatic(HttpRequest request, HttpResponse response) {
         String path = request.getPath();
 
-        // Path traversal protection
-        if (!PathSecurity.isSafe(path)) {
+        // e.g., /pub/app.js -> pub/app.js, null when it would resolve outside the root
+        String resourcePath = PathSecurity.toResourcePath(path);
+        if (resourcePath == null) {
             return forbidden(response, "Invalid path");
         }
-
-        // Use path without leading slash as resource path
-        // e.g., /pub/app.js -> pub/app.js
-        String resourcePath = path.startsWith("/") ? path.substring(1) : path;
 
         try {
             Resource resource = resolver.resolve(resourcePath, null);

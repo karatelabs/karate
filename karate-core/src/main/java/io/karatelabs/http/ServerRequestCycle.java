@@ -153,6 +153,9 @@ public class ServerRequestCycle {
             // Direct: /api/todos -> api/todos.js, path becomes /todos
             jsPath = apiPrefix.substring(1) + afterPrefix + ".js";
         }
+        if (PathSecurity.toResourcePath(jsPath) == null) {
+            return forbidden("Invalid path");
+        }
         // Set request path with prefix stripped so JS can use pathMatches
         request.setPath("/" + afterPrefix);
 
@@ -234,7 +237,11 @@ public class ServerRequestCycle {
 
         // 2. If no route matched, convert path to template file: /signin → signin.html
         if (templatePath == null) {
-            templatePath = path.equals("/") ? "index.html" : path.substring(1);
+            String resourcePath = PathSecurity.toResourcePath(path);
+            if (resourcePath == null) {
+                return forbidden("Invalid path");
+            }
+            templatePath = resourcePath.isEmpty() ? "index.html" : resourcePath;
             if (!templatePath.endsWith(".html")) {
                 templatePath = templatePath + ".html";
             }

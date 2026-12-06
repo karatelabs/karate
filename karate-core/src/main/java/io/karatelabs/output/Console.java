@@ -49,10 +49,6 @@ public final class Console {
     public static final char BODY_LANG_END = '\u0001';
     public static final char BODY_CLOSE = '\u0002';
 
-    // Removes the open+lang prefix and the close marker, leaving the body text.
-    private static final Pattern SENTINEL_PATTERN =
-            Pattern.compile("\u0000[^\u0001]*\u0001|\u0002");
-
     private Console() {
     }
 
@@ -66,8 +62,7 @@ public final class Console {
         if (text == null) {
             return null;
         }
-        String noAnsi = ANSI_PATTERN.matcher(text).replaceAll("");
-        return SENTINEL_PATTERN.matcher(noAnsi).replaceAll("");
+        return stripSentinels(ANSI_PATTERN.matcher(text).replaceAll(""));
     }
 
     /**
@@ -78,7 +73,35 @@ public final class Console {
         if (text == null) {
             return null;
         }
-        return SENTINEL_PATTERN.matcher(text).replaceAll("");
+        if (text.indexOf(BODY_OPEN) < 0 && text.indexOf(BODY_CLOSE) < 0) {
+            return text;
+        }
+        // Removes the open+lang prefix and the close marker, leaving the body text.
+        // An open marker with no lang-end after it stays. Linear: the lang-end search
+        // only moves forward, where a regex would rescan per open marker.
+        StringBuilder sb = new StringBuilder(text.length());
+        int langEnd = text.indexOf(BODY_LANG_END);
+        int len = text.length();
+        int i = 0;
+        while (i < len) {
+            char c = text.charAt(i);
+            if (c == BODY_CLOSE) {
+                i++;
+                continue;
+            }
+            if (c == BODY_OPEN) {
+                if (langEnd != -1 && langEnd < i) {
+                    langEnd = text.indexOf(BODY_LANG_END, i + 1);
+                }
+                if (langEnd != -1) {
+                    i = langEnd + 1;
+                    continue;
+                }
+            }
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
     }
 
     /**

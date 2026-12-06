@@ -120,6 +120,27 @@ class ConsoleTest {
     }
 
     @Test
+    void testStripSentinelsLinearOnUnclosedOpenMarkers() {
+        // a body of NUL bytes with no lang-end marker: each NUL starts a match attempt
+        String text = "x" + "\u0000".repeat(200_000) + "y";
+        String stripped = assertTimeoutPreemptively(java.time.Duration.ofMillis(500),
+                () -> Console.stripAnsi(text));
+        assertEquals(text, stripped);
+        assertEquals(text, assertTimeoutPreemptively(java.time.Duration.ofMillis(500),
+                () -> Console.stripSentinels(text)));
+    }
+
+    @Test
+    void testStripSentinelsMatchesMarkerRules() {
+        assertEquals("ab", Console.stripSentinels("a\u0000json\u0001b\u0002"));
+        assertEquals("a\u0000\u0000b", Console.stripSentinels("a\u0000\u0000b\u0002"));
+        assertEquals("ab", Console.stripSentinels("a\u0000\u0000\u0002\u0001b"));
+        assertEquals("a\u0001b", Console.stripSentinels("a\u0001b"));
+        assertEquals("1x23", Console.stripSentinels("\u0000l\u00011\u0002x\u0000m\u00012\u00023"));
+        assertEquals("", Console.stripSentinels(""));
+    }
+
+    @Test
     void testSplitLogSeparatesBody() {
         var segments = Console.splitLog(wrapped());
         assertEquals(3, segments.size());

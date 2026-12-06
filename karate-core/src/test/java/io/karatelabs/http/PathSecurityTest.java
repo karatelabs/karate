@@ -110,4 +110,23 @@ class PathSecurityTest {
         assertTrue(PathSecurity.isSafe("/path/to/file.tar.gz"));
     }
 
+    @Test
+    void testToResourcePathKeepsPathsInsideRoot() {
+        assertEquals("pub/app.js", PathSecurity.toResourcePath("/pub/app.js"));
+        assertEquals("", PathSecurity.toResourcePath("/"));
+        assertEquals("etc/hosts", PathSecurity.toResourcePath("///etc/hosts"));
+        assertEquals("pub/a/b.css", PathSecurity.toResourcePath("/pub/./a//b.css"));
+        assertEquals("items/urn:x", PathSecurity.toResourcePath("/items/urn:x"));
+    }
+
+    @Test
+    void testToResourcePathRejectsEscapes() {
+        assertNull(PathSecurity.toResourcePath(null));
+        assertNull(PathSecurity.toResourcePath("/pub/../../etc/passwd"));
+        assertNull(PathSecurity.toResourcePath("/classpath:logback-test.xml"));
+        assertNull(PathSecurity.toResourcePath("/file:/etc/passwd"));
+        assertNull(PathSecurity.toResourcePath("/C:/Windows/win.ini"));
+        assertNull(PathSecurity.toResourcePath("/this:secret"));
+    }
+
 }

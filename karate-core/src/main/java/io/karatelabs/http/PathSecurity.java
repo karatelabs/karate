@@ -25,6 +25,8 @@ package io.karatelabs.http;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 
 /**
  * Provides protection against path traversal attacks in resource resolution.
@@ -79,6 +81,40 @@ public class PathSecurity {
         }
 
         return true;
+    }
+
+    /**
+     * The root-relative resource path a request path names, or null when it would resolve
+     * outside the served root: a traversal, a resolver prefix ({@code classpath:},
+     * {@code file:}) or drive letter in the first segment, or an absolute path.
+     *
+     * @param path the request path, e.g. {@code /pub/app.js}
+     * @return the normalised path without leading slashes, e.g. {@code pub/app.js}, or null
+     */
+    public static String toResourcePath(String path) {
+        if (path == null || !isSafe(path)) {
+            return null;
+        }
+        int start = 0;
+        while (start < path.length() && (path.charAt(start) == '/' || path.charAt(start) == '\\')) {
+            start++;
+        }
+        String relative = path.substring(start);
+        int slash = relative.indexOf('/');
+        String first = slash == -1 ? relative : relative.substring(0, slash);
+        if (first.indexOf(':') != -1) {
+            return null;
+        }
+        Path normalized;
+        try {
+            normalized = Path.of(relative).normalize();
+        } catch (InvalidPathException e) {
+            return null;
+        }
+        if (normalized.isAbsolute() || normalized.getRoot() != null || normalized.startsWith("..")) {
+            return null;
+        }
+        return normalized.toString().replace('\\', '/');
     }
 
     /**
