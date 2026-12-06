@@ -620,6 +620,11 @@ public class CdpDriver implements Driver {
         // CRITICAL: Get main frame ID FIRST - needed by event handlers
         // This works without Page.enable and ensures handlers can filter by frame
         CdpResponse frameResponse = cdp.method("Page.getFrameTree").send();
+        if (frameResponse.isError() && cdp.getSessionId() == null) {
+            // A browser-level endpoint has no Page domain of its own.
+            attachToPageTarget();
+            frameResponse = cdp.method("Page.getFrameTree").send();
+        }
         mainFrameId = frameResponse.getResult("frameTree.frame.id");
         // Seed the committed-document tracker so the first setUrl's readyState
         // fallback can already tell the pre-existing document from the requested one.
@@ -628,9 +633,9 @@ public class CdpDriver implements Driver {
 
         // Track current target for close() support
         // currentTargetId is set in constructor by extracting from WebSocket URL (preferred)
-        // Fallback: if URL extraction failed (e.g., browser-level URL), use getPages()
+        // Fallback: a page endpoint whose path does not name its target, use getPages()
         // Note: getPages() fallback is NOT safe for parallel execution - all drivers would
-        // get the same targetId. This is only for backwards compatibility with browser-level connections.
+        // get the same targetId.
         if (currentTargetId == null) {
             List<String> pages = getPages();
             if (!pages.isEmpty()) {
@@ -704,6 +709,41 @@ public class CdpDriver implements Driver {
         // Runtime.executionContextCreated that Runtime.enable above triggers). This is
         // the readiness gate that prevents transient context errors on first script().
         awaitMainContext(options.getTimeoutDuration().toMillis());
+    }
+
+    /**
+     * Drive a page of a browser-level connection: attach to its first page target (or a new
+     * blank one) over a flattened session and route all session-scoped commands through it.
+     * Works without HTTP {@code /json} discovery, which hosted endpoints do not expose.
+     */
+    private void attachToPageTarget() {
+        String targetId = null;
+        List<Map<String, Object>> targets = cdp.browserMethod("Target.getTargets").send().getResult("targetInfos");
+        if (targets != null) {
+            for (Map<String, Object> target : targets) {
+                String url = (String) target.get("url");
+                if ("page".equals(target.get("type")) && (url == null || !url.startsWith("chrome://"))) {
+                    targetId = (String) target.get("targetId");
+                    break;
+                }
+            }
+        }
+        if (targetId == null) {
+            targetId = cdp.browserMethod("Target.createTarget")
+                    .param("url", "about:blank")
+                    .send().getResultAsString("targetId");
+        }
+        CdpResponse attach = cdp.browserMethod("Target.attachToTarget")
+                .param("targetId", targetId)
+                .param("flatten", true)
+                .send();
+        String sessionId = attach.getResultAsString("sessionId");
+        if (sessionId == null) {
+            throw new DriverException("could not attach to a page target of the browser: " + attach.getErrorMessage());
+        }
+        cdp.setSessionId(sessionId);
+        currentTargetId = targetId;
+        logger.debug("browser-level endpoint, attached to page target {} session {}", targetId, sessionId);
     }
 
     /**
