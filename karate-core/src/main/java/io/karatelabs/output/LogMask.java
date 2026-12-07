@@ -449,8 +449,8 @@ public class LogMask {
         return i < text.length() && text.charAt(i) == '<';
     }
 
-    // the first character after a UTF-32, UTF-8 or UTF-16 BOM, or in BOM-less UTF-32, UTF-16 or UTF-8, is '<'
-    private static boolean isXmlLeading(byte[] b) {
+    /** The first character after a UTF-32, UTF-8 or UTF-16 BOM, or in BOM-less UTF-32, UTF-16 or UTF-8, is {@code <}. */
+    public static boolean isXmlLeading(byte[] b) {
         int n = b.length;
         if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == (byte) 0xFE && b[3] == (byte) 0xFF) {
             return n >= 8 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == '<';
