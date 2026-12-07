@@ -508,7 +508,7 @@ public class LogMask {
         if (n >= 2 && b[0] == '<' && b[1] == 0) {
             return new String(b, StandardCharsets.UTF_16LE);
         }
-        Matcher m = DECLARED_ENCODING.matcher(new String(b, 0, Math.min(n, 256), StandardCharsets.ISO_8859_1));
+        Matcher m = DECLARED_ENCODING.matcher(new String(b, 0, declarationEnd(b), StandardCharsets.ISO_8859_1));
         if (m.find()) {
             try {
                 return new String(b, Charset.forName(m.group(1)));
@@ -517,6 +517,19 @@ public class LogMask {
             }
         }
         return FileUtils.toString(b);
+    }
+
+    // through the first "?>" of a leading XML declaration, else 0
+    private static int declarationEnd(byte[] b) {
+        if (b.length < 5 || b[0] != '<' || b[1] != '?' || b[2] != 'x' || b[3] != 'm' || b[4] != 'l') {
+            return 0;
+        }
+        for (int i = 5; i + 1 < b.length; i++) {
+            if (b[i] == '?' && b[i + 1] == '>') {
+                return i + 2;
+            }
+        }
+        return 0;
     }
 
     private record XmlNames(Set<String> elements, Set<String> elementLocals, Set<String> attributes, Set<String> attributeLocals) {

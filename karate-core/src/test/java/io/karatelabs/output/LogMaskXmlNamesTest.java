@@ -504,4 +504,12 @@ class LogMaskXmlNamesTest {
         assertEquals("<r>***</r>\n", sb.toString());
     }
 
+    @Test
+    void testDeclaredEncodingIsReadThroughTheWholeDeclaration() {
+        LogMask mask = LogMask.fromMap(Map.of("patterns", List.of(Map.of("regex", "café-7781", "replacement", "***"))));
+        String declaration = "<?xml version=\"1.0\"" + " ".repeat(256) + "encoding=\"ISO-8859-1\"?>";
+        byte[] body = (declaration + "<r>café-7781</r>").getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals(declaration + "<r>***</r>", mask.maskBody(body, true));
+    }
+
 }
