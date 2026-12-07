@@ -527,6 +527,11 @@ public class LogMask {
 
     }
 
+    /** The {@code patterns} alone over a text, whatever it is: no header, JSON-path or XML-name rule applies. */
+    public String maskPatterns(String text) {
+        return applyPatterns(text);
+    }
+
     private String applyPatterns(String text) {
         if (text == null || patternRules.isEmpty()) {
             return text;
