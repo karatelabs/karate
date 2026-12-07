@@ -456,4 +456,52 @@ class LogMaskXmlNamesTest {
         assertNotNull(Xml.nodeAt(Xml.parseStrictText(plain.text()), plain.masked().getFirst()));
     }
 
+    @Test
+    void testNameMaskedAddressesSurviveAPattern() {
+        LogMask mask = LogMask.fromMap(Map.of("xmlNames", List.of("Action"),
+                "patterns", List.of(Map.of("regex", "bob", "replacement", "B"))));
+        String xml = "<e xmlns:w=\"urn:w\"><w:Action>" + SECRET_A + "</w:Action><user>bob</user></e>";
+        LogMask.MaskedXml result = mask.maskXml(utf8(xml));
+        assertEquals(List.of("/"), result.masked());
+        assertEquals(List.of("/e[1]/{urn:w}Action[1]"), result.named());
+        LogMask breaking = LogMask.fromMap(Map.of("xmlNames", List.of("Action"),
+                "patterns", List.of(Map.of("regex", "</user>", "replacement", ""))));
+        LogMask.MaskedXml withheld = breaking.maskXml(utf8(xml));
+        assertNotNull(withheld.withheld());
+        assertEquals(List.of("/"), withheld.masked());
+        assertEquals(List.of("/e[1]/{urn:w}Action[1]"), withheld.named());
+        LogMask.MaskedXml noPattern = mask("Action").maskXml(utf8(xml));
+        assertEquals(noPattern.masked(), noPattern.named());
+        assertEquals(List.of(), LogMask.fromMap(Map.of("patterns", List.of(Map.of("regex", "bob", "replacement", "B"))))
+                .maskXml(utf8(xml)).named());
+    }
+
+    @Test
+    void testPatternsReadXmlInItsOwnEncoding() {
+        LogMask mask = LogMask.fromMap(Map.of("patterns", List.of(Map.of("regex", "secret-7781|café", "replacement", "***"))));
+        String xml = "<r>secret-7781</r>";
+        List<byte[]> bodies = List.of(
+                withBom(new byte[]{(byte) 0xFF, (byte) 0xFE}, xml, StandardCharsets.UTF_16LE),
+                withBom(new byte[]{(byte) 0xFE, (byte) 0xFF}, xml, StandardCharsets.UTF_16BE),
+                xml.getBytes(StandardCharsets.UTF_16BE),
+                xml.getBytes(StandardCharsets.UTF_16LE),
+                xml.getBytes(java.nio.charset.Charset.forName("UTF-32BE")),
+                withBom(new byte[]{(byte) 0xFF, (byte) 0xFE, 0, 0}, xml, java.nio.charset.Charset.forName("UTF-32LE")),
+                withBom(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, xml, StandardCharsets.UTF_8));
+        for (byte[] body : bodies) {
+            LogMask.MaskedXml result = mask.maskXml(body);
+            assertEquals("<r>***</r>", result.text());
+            assertEquals(List.of("/"), result.masked());
+            assertEquals("<r>***</r>", mask.maskBody(body, false));
+        }
+        byte[] latin1 = "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r>café</r>".getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r>***</r>", mask.maskBody(latin1, true));
+        byte[] untouched = withBom(new byte[]{(byte) 0xFF, (byte) 0xFE}, "<r>plain</r>", StandardCharsets.UTF_16LE);
+        assertEquals("<r>plain</r>", mask.maskXml(untouched).text());
+        LogContext.get().setMask(mask);
+        StringBuilder sb = new StringBuilder();
+        new HttpLogger(LoggerFactory.getLogger("karate.test.xmlnames")).logBody(sb, bodies.getFirst(), ResourceType.XML, mask);
+        assertEquals("<r>***</r>\n", sb.toString());
+    }
+
 }

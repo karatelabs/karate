@@ -35,6 +35,7 @@ import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 
 import javax.xml.XMLConstants;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -319,27 +321,28 @@ public class LogMask {
     /**
      * A masked XML body: {@code text} the masked serialisation (or the {@link Withheld} description), {@code masked}
      * the projection addresses ({@link Xml#address}) of the nodes {@code xmlNames} redacted (an attribute outside
-     * the projection by its element's), or {@code ["/"]} when a pattern changed the text, withheld or not; and
-     * {@code withheld} non-null when the body was withheld.
+     * the projection by its element's), or {@code ["/"]} when a pattern changed the text, withheld or not;
+     * {@code named} those name-masked addresses whatever the patterns did, withheld or not; and {@code withheld}
+     * non-null when the body was withheld.
      */
-    public record MaskedXml(String text, List<String> masked, Withheld withheld) {
+    public record MaskedXml(String text, List<String> masked, List<String> named, Withheld withheld) {
 
     }
 
     /**
      * Masks an XML body. With {@code xmlNames} set it is parsed with {@link Xml#parseStrict}, masked by name,
      * serialised and then patterned, and bytes the parse refuses are withheld; without, only the patterns apply to its
-     * text. Either way a text a pattern changed is withheld if it no longer parses.
+     * text, decoded in its XML encoding. Either way a text a pattern changed is withheld if it no longer parses.
      */
     public MaskedXml maskXml(byte[] body) {
         if (!hasXmlNames()) {
-            return applyXmlPatterns(body == null ? "" : FileUtils.toString(body));
+            return applyXmlPatterns(body == null ? "" : decodeXml(body));
         }
         Document doc;
         try {
             doc = Xml.parseStrict(body);
         } catch (Xml.StrictParseException e) {
-            return withheld(body == null ? 0 : body.length, e, List.of());
+            return withheld(body == null ? 0 : body.length, e, List.of(), List.of());
         }
         return maskDocument(doc);
     }
@@ -353,7 +356,7 @@ public class LogMask {
         try {
             doc = Xml.parseStrictText(body);
         } catch (Xml.StrictParseException e) {
-            return withheld(body == null ? 0 : utf8Length(body), e, List.of());
+            return withheld(body == null ? 0 : utf8Length(body), e, List.of(), List.of());
         }
         return maskDocument(doc);
     }
@@ -364,7 +367,7 @@ public class LogMask {
         String text = Xml.toXmlText(doc);
         if (!"1.0".equals(doc.getXmlVersion()) && !resolvesIn(text, masked)) {
             Withheld withheld = new Withheld("malformed", utf8Length(text), -1, -1);
-            return new MaskedXml(withheld.toString(), List.copyOf(masked), withheld);
+            return new MaskedXml(withheld.toString(), List.copyOf(masked), List.copyOf(masked), withheld);
         }
         return applyXmlPatterns(text, masked);
     }
@@ -389,29 +392,29 @@ public class LogMask {
     private MaskedXml applyXmlPatterns(String body) {
         String text = applyJsonPaths(body);
         MaskedXml result = applyXmlPatterns(text, List.of());
-        return result.withheld() == null && !text.equals(body) ? new MaskedXml(result.text(), List.of("/"), null) : result;
+        return result.withheld() == null && !text.equals(body) ? new MaskedXml(result.text(), List.of("/"), List.of(), null) : result;
     }
 
-    private MaskedXml applyXmlPatterns(String text, List<String> masked) {
+    private MaskedXml applyXmlPatterns(String text, List<String> named) {
         String result = applyPatterns(text);
         if (result.equals(text)) {
-            return new MaskedXml(text, List.copyOf(masked), null);
+            return new MaskedXml(text, List.copyOf(named), List.copyOf(named), null);
         }
         try {
             Xml.parseStrictText(result);
         } catch (Xml.StrictParseException e) {
-            return withheld(utf8Length(result), e, List.of("/"));
+            return withheld(utf8Length(result), e, List.of("/"), named);
         }
-        return new MaskedXml(result, List.of("/"), null);
+        return new MaskedXml(result, List.of("/"), List.copyOf(named), null);
     }
 
     private static int utf8Length(String text) {
         return text.getBytes(StandardCharsets.UTF_8).length;
     }
 
-    private static MaskedXml withheld(int bytes, Xml.StrictParseException e, List<String> masked) {
+    private static MaskedXml withheld(int bytes, Xml.StrictParseException e, List<String> masked, List<String> named) {
         Withheld withheld = new Withheld("malformed", bytes, e.line, e.column);
-        return new MaskedXml(withheld.toString(), masked, withheld);
+        return new MaskedXml(withheld.toString(), masked, List.copyOf(named), withheld);
     }
 
     private void maskElement(Element element, List<String> masked) {
@@ -471,6 +474,49 @@ public class LogMask {
             return true;
         }
         return n >= 1 && b[0] == '<' || n >= 2 && b[0] == 0 && b[1] == '<';
+    }
+
+    private static final Pattern DECLARED_ENCODING = Pattern.compile("^<\\?xml[^>]*?\\sencoding\\s*=\\s*[\"']([A-Za-z][A-Za-z0-9._-]*)[\"']");
+
+    // XML text in its encoding: a UTF-32, UTF-8 or UTF-16 BOM or BOM-less signature, else the declared encoding, else UTF-8
+    private static String decodeXml(byte[] b) {
+        int n = b.length;
+        if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == (byte) 0xFE && b[3] == (byte) 0xFF) {
+            return new String(b, 4, n - 4, Charset.forName("UTF-32BE"));
+        }
+        if (n >= 4 && b[0] == (byte) 0xFF && b[1] == (byte) 0xFE && b[2] == 0 && b[3] == 0) {
+            return new String(b, 4, n - 4, Charset.forName("UTF-32LE"));
+        }
+        if (n >= 3 && b[0] == (byte) 0xEF && b[1] == (byte) 0xBB && b[2] == (byte) 0xBF) {
+            return new String(b, 3, n - 3, StandardCharsets.UTF_8);
+        }
+        if (n >= 2 && b[0] == (byte) 0xFE && b[1] == (byte) 0xFF) {
+            return new String(b, 2, n - 2, StandardCharsets.UTF_16BE);
+        }
+        if (n >= 2 && b[0] == (byte) 0xFF && b[1] == (byte) 0xFE) {
+            return new String(b, 2, n - 2, StandardCharsets.UTF_16LE);
+        }
+        if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == '<') {
+            return new String(b, Charset.forName("UTF-32BE"));
+        }
+        if (n >= 4 && b[0] == '<' && b[1] == 0 && b[2] == 0 && b[3] == 0) {
+            return new String(b, Charset.forName("UTF-32LE"));
+        }
+        if (n >= 2 && b[0] == 0 && b[1] == '<') {
+            return new String(b, StandardCharsets.UTF_16BE);
+        }
+        if (n >= 2 && b[0] == '<' && b[1] == 0) {
+            return new String(b, StandardCharsets.UTF_16LE);
+        }
+        Matcher m = DECLARED_ENCODING.matcher(new String(b, 0, Math.min(n, 256), StandardCharsets.ISO_8859_1));
+        if (m.find()) {
+            try {
+                return new String(b, Charset.forName(m.group(1)));
+            } catch (IllegalArgumentException e) {
+                // an unknown or unsupported name reads as UTF-8
+            }
+        }
+        return FileUtils.toString(b);
     }
 
     private record XmlNames(Set<String> elements, Set<String> elementLocals, Set<String> attributes, Set<String> attributeLocals) {
