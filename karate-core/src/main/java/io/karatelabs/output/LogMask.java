@@ -23,14 +23,25 @@
  */
 package io.karatelabs.output;
 
+import io.karatelabs.common.FileUtils;
 import io.karatelabs.common.Json;
+import io.karatelabs.common.Xml;
 import io.karatelabs.js.JavaCallable;
 import org.slf4j.Logger;
+import org.w3c.dom.Attr;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NamedNodeMap;
+import org.w3c.dom.Node;
 
+import javax.xml.XMLConstants;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -48,17 +59,25 @@ import java.util.regex.PatternSyntaxException;
  *   defaults:    true,                            // also mask DEFAULT_HEADERS
  *   headers:     ['X-Api-Key'],                   // matched case-insensitively, report and console
  *   jsonPaths:   ['$.password', '$.token'],       // simple "$.x.y" / "$..x" paths
+ *   xmlNames:    ['{urn:a}password', 'token', '@key'],  // XML names, see below
  *   patterns:    [{ regex: '\\bBearer ...', replacement: 'Bearer ***' }],
  *   replacement: '***',                           // default for headers / jsonPaths
  *   enableForUri: function(uri) { return !uri.contains('/health') }   // optional gate
  * }
  * </pre>
+ * {@code xmlNames} are expanded names ({@code {uri}local}), {@code @name} for an attribute; a bare local name
+ * masks every expanded name of that local part, whatever the namespace or the prefix on the wire. A body is XML
+ * when its media type is ({@link #isXmlMediaType}) or its first character after any BOM is {@code <}. With
+ * {@code xmlNames} set, an XML body is parsed with {@link Xml#parseStrict}, the value of each named attribute and the
+ * whole content of each named element become {@code replacement}, the document is serialised and {@code patterns}
+ * apply to the text; a body the parse refuses is withheld. With or without, an XML text a pattern changed is
+ * withheld when it no longer parses. A withheld body keeps only its size and the line and column of the refusal.
  */
 public class LogMask {
 
     private static final Logger logger = LogContext.RUNTIME_LOGGER;
     private static final Set<String> KNOWN_KEYS = Set.of(
-            "defaults", "headers", "jsonPaths", "patterns", "replacement", "enableForUri");
+            "defaults", "headers", "jsonPaths", "xmlNames", "patterns", "replacement", "enableForUri");
 
     private static final String DEFAULT_REPLACEMENT = "***";
 
@@ -67,21 +86,24 @@ public class LogMask {
 
     /** The mask in effect when {@code logging.mask} is unset. */
     public static final LogMask DEFAULT = new LogMask(withDefaults(Set.of()),
-            List.of(), List.of(), DEFAULT_REPLACEMENT, null);
+            List.of(), XmlNames.NONE, List.of(), DEFAULT_REPLACEMENT, null);
 
     private final Set<String> maskedHeadersLower;
     private final List<String> jsonPaths;
+    private final XmlNames xmlNames;
     private final List<PatternRule> patternRules;
     private final String replacement;
     private final JavaCallable enableForUri;
 
     private LogMask(Set<String> maskedHeadersLower,
                     List<String> jsonPaths,
+                    XmlNames xmlNames,
                     List<PatternRule> patternRules,
                     String replacement,
                     JavaCallable enableForUri) {
         this.maskedHeadersLower = maskedHeadersLower;
         this.jsonPaths = jsonPaths;
+        this.xmlNames = xmlNames;
         this.patternRules = patternRules;
         this.replacement = replacement;
         this.enableForUri = enableForUri;
@@ -121,6 +143,10 @@ public class LogMask {
                 }
             }
         }
+        XmlNames xmlNames = XmlNames.NONE;
+        if (map.get("xmlNames") instanceof List<?> list) {
+            xmlNames = XmlNames.of(list);
+        }
         List<PatternRule> patternRules = new ArrayList<>();
         if (map.get("patterns") instanceof List<?> list) {
             int idx = 0;
@@ -149,15 +175,15 @@ public class LogMask {
         }
         JavaCallable enableForUri = map.get("enableForUri") instanceof JavaCallable c ? c : null;
         boolean defaults = !Boolean.FALSE.equals(map.get("defaults"));
-        if (!defaults && headers.isEmpty() && jsonPaths.isEmpty() && patternRules.isEmpty()) {
+        if (!defaults && headers.isEmpty() && jsonPaths.isEmpty() && xmlNames.isEmpty() && patternRules.isEmpty()) {
             // User provided a mask map but every rule list is empty / invalid. Without this
             // warn the mask silently does nothing, which is hard to debug.
             logger.warn("configure logging.mask: no usable rules — set at least one of "
-                    + "headers / jsonPaths / patterns. mask is OFF.");
+                    + "headers / jsonPaths / xmlNames / patterns. mask is OFF.");
             return null;
         }
         return new LogMask(defaults ? withDefaults(headers) : headers,
-                jsonPaths, patternRules, replacement, enableForUri);
+                jsonPaths, xmlNames, patternRules, replacement, enableForUri);
     }
 
     /**
@@ -168,9 +194,11 @@ public class LogMask {
     public String describe() {
         int h = maskedHeadersLower.size();
         int j = jsonPaths.size();
+        int x = xmlNames.size();
         int p = patternRules.size();
         return h + (h == 1 ? " header" : " headers") + ", "
                 + j + (j == 1 ? " jsonPath, " : " jsonPaths, ")
+                + (x == 0 ? "" : x + (x == 1 ? " xmlName, " : " xmlNames, "))
                 + p + (p == 1 ? " pattern" : " patterns");
     }
 
@@ -205,10 +233,51 @@ public class LogMask {
         return applyPatterns(value);
     }
 
+    /** True when {@code xmlNames} is set, so an XML body is masked by name. */
+    public boolean hasXmlNames() {
+        return !xmlNames.isEmpty();
+    }
+
+    /** {@code text/xml}, {@code application/xml} or any {@code +xml} media type, parameters ignored. */
+    public static boolean isXmlMediaType(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        int semi = contentType.indexOf(';');
+        String type = (semi == -1 ? contentType : contentType.substring(0, semi)).trim().toLowerCase(Locale.ROOT);
+        return type.equals("text/xml") || type.equals("application/xml") || type.endsWith("+xml");
+    }
+
+    /**
+     * A body as text, masked. It is XML when {@code xmlType} (see {@link #isXmlMediaType}) or when its first character
+     * after any BOM is {@code <}, and is then masked by {@link #maskXml(byte[])}.
+     */
+    public String maskBody(byte[] body, boolean xmlType) {
+        if (body == null || body.length == 0) {
+            return body == null ? null : "";
+        }
+        if (xmlType || isXmlLeading(body)) {
+            return maskXml(body).text();
+        }
+        return maskText(FileUtils.toString(body));
+    }
+
+    /** Text whose first character after any BOM is {@code <} is masked by {@link #maskXml(String)}. */
     public String maskBody(String body) {
         if (body == null || body.isEmpty()) {
             return body;
         }
+        if (isXmlLeading(body)) {
+            return maskXml(body).text();
+        }
+        return maskText(body);
+    }
+
+    private String maskText(String body) {
+        return applyPatterns(applyJsonPaths(body));
+    }
+
+    private String applyJsonPaths(String body) {
         String result = body;
         if (!jsonPaths.isEmpty() && looksLikeJson(result)) {
             try {
@@ -225,7 +294,237 @@ public class LogMask {
                 // body wasn't valid JSON despite the heuristic — fall through to pattern application
             }
         }
-        return applyPatterns(result);
+        return result;
+    }
+
+    /** Why a body was withheld; {@code line} and {@code column} are -1 where unknown. Never the content. */
+    public record Withheld(String reason, int bytes, int line, int column) {
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>(4);
+            map.put("withheld", reason);
+            map.put("bytes", bytes);
+            map.put("line", line);
+            map.put("column", column);
+            return map;
+        }
+
+        @Override
+        public String toString() {
+            return "[body withheld: " + reason + " XML, " + bytes + " bytes, line " + line + ", column " + column + "]";
+        }
+
+    }
+
+    /**
+     * A masked XML body: {@code text} the masked serialisation (or the {@link Withheld} description), {@code masked}
+     * the projection addresses ({@link Xml#address}) of the nodes {@code xmlNames} redacted (an attribute outside
+     * the projection by its element's), or {@code ["/"]} when a pattern changed the text, withheld or not; and
+     * {@code withheld} non-null when the body was withheld.
+     */
+    public record MaskedXml(String text, List<String> masked, Withheld withheld) {
+
+    }
+
+    /**
+     * Masks an XML body. With {@code xmlNames} set it is parsed with {@link Xml#parseStrict}, masked by name,
+     * serialised and then patterned, and bytes the parse refuses are withheld; without, only the patterns apply to its
+     * text. Either way a text a pattern changed is withheld if it no longer parses.
+     */
+    public MaskedXml maskXml(byte[] body) {
+        if (!hasXmlNames()) {
+            return applyXmlPatterns(body == null ? "" : FileUtils.toString(body));
+        }
+        Document doc;
+        try {
+            doc = Xml.parseStrict(body);
+        } catch (Xml.StrictParseException e) {
+            return withheld(body == null ? 0 : body.length, e, List.of());
+        }
+        return maskDocument(doc);
+    }
+
+    /** {@link #maskXml(byte[])} of text already decoded, parsed as characters with {@link Xml#parseStrictText}. */
+    public MaskedXml maskXml(String body) {
+        if (!hasXmlNames()) {
+            return applyXmlPatterns(body == null ? "" : body);
+        }
+        Document doc;
+        try {
+            doc = Xml.parseStrictText(body);
+        } catch (Xml.StrictParseException e) {
+            return withheld(body == null ? 0 : utf8Length(body), e, List.of());
+        }
+        return maskDocument(doc);
+    }
+
+    private MaskedXml maskDocument(Document doc) {
+        List<String> masked = new ArrayList<>();
+        maskElement(doc.getDocumentElement(), masked);
+        String text = Xml.toXmlText(doc);
+        if (!"1.0".equals(doc.getXmlVersion()) && !resolvesIn(text, masked)) {
+            Withheld withheld = new Withheld("malformed", utf8Length(text), -1, -1);
+            return new MaskedXml(withheld.toString(), List.copyOf(masked), withheld);
+        }
+        return applyXmlPatterns(text, masked);
+    }
+
+    // XML 1.1 output can carry characters its reparse normalises, so the addresses are checked against it
+    private static boolean resolvesIn(String text, List<String> addresses) {
+        Document reparsed;
+        try {
+            reparsed = Xml.parseStrictText(text);
+        } catch (Xml.StrictParseException e) {
+            return false;
+        }
+        for (String address : addresses) {
+            if (Xml.nodeAt(reparsed, address) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // a JSON body declared XML keeps its JSON-path masks
+    private MaskedXml applyXmlPatterns(String body) {
+        String text = applyJsonPaths(body);
+        MaskedXml result = applyXmlPatterns(text, List.of());
+        return result.withheld() == null && !text.equals(body) ? new MaskedXml(result.text(), List.of("/"), null) : result;
+    }
+
+    private MaskedXml applyXmlPatterns(String text, List<String> masked) {
+        String result = applyPatterns(text);
+        if (result.equals(text)) {
+            return new MaskedXml(text, List.copyOf(masked), null);
+        }
+        try {
+            Xml.parseStrictText(result);
+        } catch (Xml.StrictParseException e) {
+            return withheld(utf8Length(result), e, List.of("/"));
+        }
+        return new MaskedXml(result, List.of("/"), null);
+    }
+
+    private static int utf8Length(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private static MaskedXml withheld(int bytes, Xml.StrictParseException e, List<String> masked) {
+        Withheld withheld = new Withheld("malformed", bytes, e.line, e.column);
+        return new MaskedXml(withheld.toString(), masked, withheld);
+    }
+
+    private void maskElement(Element element, List<String> masked) {
+        NamedNodeMap attrs = element.getAttributes();
+        for (int i = 0; i < attrs.getLength(); i++) {
+            Attr attr = (Attr) attrs.item(i);
+            if (xmlNames.matchesAttribute(attr)) {
+                attr.setValue(replacement);
+                String address = Xml.address(attr);
+                if (address == null) {
+                    address = Xml.address(element);
+                }
+                if (!masked.contains(address)) {
+                    masked.add(address);
+                }
+            }
+        }
+        if (xmlNames.matchesElement(element)) {
+            masked.add(Xml.address(element));
+            while (element.getFirstChild() != null) {
+                element.removeChild(element.getFirstChild());
+            }
+            element.appendChild(element.getOwnerDocument().createTextNode(replacement));
+            return;
+        }
+        for (Node child = element.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element e) {
+                maskElement(e, masked);
+            }
+        }
+    }
+
+    private static boolean isXmlLeading(String text) {
+        int i = text.charAt(0) == '\uFEFF' ? 1 : 0;
+        return i < text.length() && text.charAt(i) == '<';
+    }
+
+    // the first character after a UTF-32, UTF-8 or UTF-16 BOM, or in BOM-less UTF-32, UTF-16 or UTF-8, is '<'
+    private static boolean isXmlLeading(byte[] b) {
+        int n = b.length;
+        if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == (byte) 0xFE && b[3] == (byte) 0xFF) {
+            return n >= 8 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == '<';
+        }
+        if (n >= 4 && b[0] == (byte) 0xFF && b[1] == (byte) 0xFE && b[2] == 0 && b[3] == 0) {
+            return n >= 8 && b[4] == '<' && b[5] == 0 && b[6] == 0 && b[7] == 0;
+        }
+        if (n >= 3 && b[0] == (byte) 0xEF && b[1] == (byte) 0xBB && b[2] == (byte) 0xBF) {
+            return n >= 4 && b[3] == '<';
+        }
+        if (n >= 2 && b[0] == (byte) 0xFE && b[1] == (byte) 0xFF) {
+            return n >= 4 && b[2] == 0 && b[3] == '<';
+        }
+        if (n >= 2 && b[0] == (byte) 0xFF && b[1] == (byte) 0xFE) {
+            return n >= 4 && b[2] == '<' && b[3] == 0;
+        }
+        if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == '<') {
+            return true;
+        }
+        return n >= 1 && b[0] == '<' || n >= 2 && b[0] == 0 && b[1] == '<';
+    }
+
+    private record XmlNames(Set<String> elements, Set<String> elementLocals, Set<String> attributes, Set<String> attributeLocals) {
+
+        static final XmlNames NONE = new XmlNames(Set.of(), Set.of(), Set.of(), Set.of());
+
+        static XmlNames of(List<?> list) {
+            Set<String> elements = new HashSet<>();
+            Set<String> elementLocals = new HashSet<>();
+            Set<String> attributes = new HashSet<>();
+            Set<String> attributeLocals = new HashSet<>();
+            for (Object item : list) {
+                if (item == null) {
+                    continue;
+                }
+                String entry = item.toString().trim();
+                boolean attribute = entry.startsWith("@");
+                String name = attribute ? entry.substring(1) : entry;
+                boolean expanded = name.startsWith("{") && name.lastIndexOf('}') > 0 && name.lastIndexOf('}') < name.length() - 1;
+                if (name.isEmpty() || (name.startsWith("{") && !expanded) || (!expanded && name.indexOf(':') != -1)) {
+                    logger.warn("configure logging.mask.xmlNames: '{}' is neither an expanded name nor a local name — skipped", entry);
+                    continue;
+                }
+                (attribute ? (expanded ? attributes : attributeLocals) : (expanded ? elements : elementLocals)).add(name);
+            }
+            return new XmlNames(elements, elementLocals, attributes, attributeLocals);
+        }
+
+        boolean isEmpty() {
+            return size() == 0;
+        }
+
+        int size() {
+            return elements.size() + elementLocals.size() + attributes.size() + attributeLocals.size();
+        }
+
+        boolean matchesElement(Element element) {
+            return matches(element, elements, elementLocals);
+        }
+
+        boolean matchesAttribute(Attr attr) {
+            return !XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(attr.getNamespaceURI())
+                    && matches(attr, attributes, attributeLocals);
+        }
+
+        private static boolean matches(Node node, Set<String> expanded, Set<String> locals) {
+            String local = node.getLocalName();
+            if (local == null) {
+                return false;
+            }
+            String uri = node.getNamespaceURI();
+            return locals.contains(local) || expanded.contains(uri == null ? local : "{" + uri + "}" + local);
+        }
+
     }
 
     private String applyPatterns(String text) {

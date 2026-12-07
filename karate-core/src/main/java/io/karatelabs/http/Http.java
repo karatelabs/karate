@@ -26,6 +26,7 @@ package io.karatelabs.http;
 import io.karatelabs.common.Json;
 import io.karatelabs.core.KarateConfig;
 import io.karatelabs.output.LogContext;
+import io.karatelabs.output.LogMask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -183,8 +184,12 @@ public class Http implements AutoCloseable {
             }
         }
         if (response.getStatus() >= 400 && (quiet ? logger.isDebugEnabled() : logger.isWarnEnabled())) {
+            String uri = response.getRequest() != null ? response.getRequest().getUrlAndPath() : builder.getUri();
+            LogMask mask = LogContext.get().getMask();
+            String shown = mask == null || !mask.enabledForUri(uri) ? response.getBodyString()
+                    : mask.maskBody(response.getBodyBytes(), LogMask.isXmlMediaType(response.getContentType()));
             String line = LogContext.get().filterHttpLog("http response code: " + response.getStatus()
-                    + ", response: " + response.getBodyString() + ", url: " + builder.getUri());
+                    + ", response: " + shown + ", url: " + uri);
             if (line != null) {
                 if (quiet) {
                     logger.debug(line);

@@ -222,6 +222,7 @@ configure logging = {
   mask: {
     headers:    ['X-Api-Key'],   // added to the defaults
     jsonPaths:  ['$.password', '$..token'],
+    xmlNames:   ['{urn:acme}password', 'token', '@apiKey'],  // XML element / @attribute names, any prefix
     patterns:   [{ regex: '\\bBearer [A-Za-z0-9._-]+\\b', replacement: 'Bearer ***' }],
     replacement: '***',
     enableForUri: function(uri) { return uri.indexOf('/health') < 0 }

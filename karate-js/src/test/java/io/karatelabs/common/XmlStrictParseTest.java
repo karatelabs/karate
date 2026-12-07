@@ -118,6 +118,50 @@ class XmlStrictParseTest {
         assertEquals("é", Xml.parseStrict(bytes).getDocumentElement().getTextContent());
     }
 
+    @Test
+    void testCharacterParseIgnoresTheDeclaredEncoding() {
+        Document doc = Xml.parseStrictText("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><p:a xmlns:p=\"urn:café\">é€</p:a>");
+        assertEquals("urn:café", doc.getDocumentElement().getNamespaceURI());
+        assertEquals("é€", doc.getDocumentElement().getTextContent());
+        assertThrows(Xml.StrictParseException.class, () -> Xml.parseStrictText("<!DOCTYPE a><a/>"));
+        assertThrows(Xml.StrictParseException.class, () -> Xml.parseStrictText("<a>&x;</a>"));
+        assertThrows(Xml.StrictParseException.class, () -> Xml.parseStrictText(nested(Xml.STRICT_MAX_DEPTH + 1)));
+        assertThrows(Xml.StrictParseException.class, () -> Xml.parseStrictText(""));
+    }
+
+    @Test
+    void testXmlTextIsAlwaysXmlOutput() {
+        Document html = Xml.parseStrict(utf8("<html><head/><body><br/>x</body></html>"));
+        String text = Xml.toXmlText(html);
+        assertTrue(text.contains("<br/>"), text);
+        assertFalse(text.toLowerCase().contains("<meta"), text);
+        assertNotNull(Xml.parseStrict(utf8(text)));
+        Document xml11 = Xml.parseStrict(utf8("<?xml version=\"1.1\"?><a>&#x1;</a>"));
+        assertEquals("\u0001", Xml.parseStrict(utf8(Xml.toXmlText(xml11))).getDocumentElement().getTextContent());
+        assertFalse(Xml.toXmlText(Xml.parseStrict(utf8("<a/>"))).startsWith("<?xml"));
+    }
+
+    @Test
+    void testLenientParseKeepsTheParserMessageOffStderr() {
+        java.io.PrintStream err = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new java.io.PrintStream(captured, true));
+        try {
+            assertThrows(RuntimeException.class, () -> Xml.toXmlDoc("<r><p>&SECRET;</p></r>"));
+        } finally {
+            System.setErr(err);
+        }
+        assertFalse(captured.toString().contains("SECRET"), captured.toString());
+    }
+
+    @Test
+    void testCharacterParseConsumesABomAndBoundsTheUtf8Size() {
+        assertEquals("a", Xml.parseStrictText("\uFEFF<a/>").getDocumentElement().getLocalName());
+        String wide = "<a>" + "é".repeat(Xml.STRICT_MAX_BYTES / 2) + "</a>";
+        assertTrue(wide.length() < Xml.STRICT_MAX_BYTES);
+        assertThrows(Xml.StrictParseException.class, () -> Xml.parseStrictText(wide));
+    }
+
     static String nested(int depth) {
         return "<a>".repeat(depth) + "</a>".repeat(depth);
     }

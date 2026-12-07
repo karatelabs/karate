@@ -135,7 +135,7 @@ public class KarateConfig implements SimpleObject {
     //   report  - threshold for what gets captured into the report buffer (default DEBUG)
     //   console - threshold for SLF4J/console output (default INFO)
     //   pretty  - pretty-print HTTP request/response JSON bodies (default true)
-    //   mask    - declarative HTTP redaction { defaults, headers, jsonPaths, patterns, replacement, enableForUri };
+    //   mask    - declarative HTTP redaction { defaults, headers, jsonPaths, xmlNames, patterns, replacement, enableForUri };
     //             unset = LogMask.DEFAULT, false = off
     private Map<String, Object> logging = new HashMap<>(Map.of(
             "report", "debug",

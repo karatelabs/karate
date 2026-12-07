@@ -99,6 +99,29 @@ public class Xml {
         }
     }
 
+    /**
+     * A document as XML text whatever its root (never the HTML output method), with an XML declaration only where its
+     * version is not 1.0, so {@link #parseStrict} reads it back.
+     */
+    public static String toXmlText(Document doc) {
+        StringWriter writer = new StringWriter();
+        try {
+            Transformer transformer = transformerFactory().newTransformer();
+            transformer.setOutputProperty(OutputKeys.METHOD, "xml");
+            transformer.setOutputProperty(OutputKeys.INDENT, "no");
+            String version = doc.getXmlVersion();
+            if (version == null || "1.0".equals(version)) {
+                transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
+            } else {
+                transformer.setOutputProperty(OutputKeys.VERSION, version);
+            }
+            transformer.transform(new DOMSource(doc), new StreamResult(writer));
+            return writer.toString();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     private static Node resolvePrefixes(Node node) {
         if (node == null || node.getNodeType() != Node.ELEMENT_NODE) {
             return node;
@@ -132,6 +155,7 @@ public class Xml {
         factory.setIgnoringElementContentWhitespace(false);
         try {
             DocumentBuilder builder = factory.newDocumentBuilder();
+            builder.setErrorHandler(QUIET);
             DtdEntityResolver dtdEntityResolver = new DtdEntityResolver();
             builder.setEntityResolver(dtdEntityResolver);
             InputStream is = FileUtils.toInputStream(xml);
@@ -147,6 +171,22 @@ public class Xml {
             throw new RuntimeException(e);
         }
     }
+
+    // the JDK's default handler prints each diagnostic, which can quote the document, to stderr
+    private static final ErrorHandler QUIET = new ErrorHandler() {
+        @Override
+        public void warning(SAXParseException e) {
+        }
+
+        @Override
+        public void error(SAXParseException e) {
+        }
+
+        @Override
+        public void fatalError(SAXParseException e) throws SAXException {
+            throw e;
+        }
+    };
 
     private static class DtdEntityResolver implements EntityResolver {
 
@@ -192,6 +232,45 @@ public class Xml {
         if (bytes.length > maxBytes) {
             throw new StrictParseException("exceeds " + maxBytes + " bytes", -1, -1, null);
         }
+        return parseStrict(new InputSource(new ByteArrayInputStream(bytes)), maxDepth);
+    }
+
+    /**
+     * {@link #parseStrict(byte[])} of text already decoded: read as characters after a leading BOM, any declared
+     * encoding ignored, and bounded by its UTF-8 size.
+     */
+    public static Document parseStrictText(String xml) {
+        if (xml != null && xml.startsWith("\uFEFF")) {
+            xml = xml.substring(1);
+        }
+        if (xml == null || xml.isEmpty()) {
+            throw new StrictParseException("no content", -1, -1, null);
+        }
+        if (utf8Length(xml) > STRICT_MAX_BYTES) {
+            throw new StrictParseException("exceeds " + STRICT_MAX_BYTES + " bytes", -1, -1, null);
+        }
+        return parseStrict(new InputSource(new StringReader(xml)), STRICT_MAX_DEPTH);
+    }
+
+    private static long utf8Length(String text) {
+        long length = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x80) {
+                length++;
+            } else if (c < 0x800) {
+                length += 2;
+            } else if (Character.isHighSurrogate(c) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                length += 4;
+                i++;
+            } else {
+                length += 3;
+            }
+        }
+        return length;
+    }
+
+    private static Document parseStrict(InputSource source, int maxDepth) {
         DocumentBuilderFactory factory = documentBuilderFactory();
         factory.setNamespaceAware(true);
         factory.setXIncludeAware(false);
@@ -229,7 +308,7 @@ public class Xml {
             throw new SAXException("external entity refused");
         });
         try {
-            return builder.parse(new InputSource(new ByteArrayInputStream(bytes)));
+            return builder.parse(source);
         } catch (SAXParseException e) {
             throw new StrictParseException("not accepted", e.getLineNumber(), e.getColumnNumber(), e);
         } catch (Exception e) {
@@ -538,6 +617,549 @@ public class Xml {
             map.put(attrib.getNodeName(), attrib.getNodeValue());
         }
         return map;
+    }
+
+    // ========== Ordered projection ==========
+
+    private static final String XSI_NS = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+
+    private record Step(String name, int occurrence) {
+
+    }
+
+    // a written segment's name and trailing [n]; the name may hold any character, '[' included
+    private static Step step(String segment) {
+        int open = segment.lastIndexOf('[');
+        if (open < 1 || !segment.endsWith("]")) {
+            return null;
+        }
+        String digits = segment.substring(open + 1, segment.length() - 1);
+        if (digits.isEmpty() || digits.length() > 9 || digits.charAt(0) == '0') {
+            return null;
+        }
+        for (int i = 0; i < digits.length(); i++) {
+            if (digits.charAt(i) < '0' || digits.charAt(i) > '9') {
+                return null;
+            }
+        }
+        return new Step(segment.substring(0, open), Integer.parseInt(digits));
+    }
+
+    /**
+     * The ordered projection of an element, or of a document's root: {@code {name, attrs, nil, type, children}}.
+     * {@code name} and the keys of {@code attrs} are expanded names ({@code {uri}local}, a no-namespace name bare);
+     * {@code attrs} holds neither xmlns declarations nor xsi attributes; {@code nil} is true iff {@code xsi:nil} is
+     * {@code true} or {@code 1}; {@code type} is the {@code xsi:type} QName as an expanded name (lexical where its
+     * prefix is unbound), else null; {@code children} lists element children (maps) and text children (strings) in
+     * document order. Adjacent text and CDATA is one text child, a dropped comment or processing instruction
+     * included; a whitespace-only text child beside an element child is dropped unless {@code xml:space="preserve"}
+     * is in scope. Meant for a namespace-aware document such as {@link #parseStrict} returns.
+     * <p>
+     * Its addresses ({@link #address}) are JSON Pointers whose segments are {@code name[occurrence]}, counted from 1
+     * among same-name sibling elements, {@code @name} for an attribute and {@code #text[occurrence]} for a text
+     * child, each segment escaped as JSON Pointer escapes it ({@code ~0}, {@code ~1}).
+     */
+    public static Map<String, Object> project(Node node) {
+        Element element = node.getNodeType() == Node.DOCUMENT_NODE ? ((Document) node).getDocumentElement() : (Element) node;
+        Node parent = element.getParentNode();
+        boolean preserve = parent != null && parent.getNodeType() == Node.ELEMENT_NODE && isSpacePreserved((Element) parent);
+        return projectElement(element, preserve);
+    }
+
+    private static Map<String, Object> projectElement(Element element, boolean preserve) {
+        Map<String, Object> attrs = new TreeMap<>();
+        boolean nil = false;
+        String type = null;
+        NamedNodeMap nodeAttrs = element.getAttributes();
+        for (int i = 0; i < nodeAttrs.getLength(); i++) {
+            Attr attr = (Attr) nodeAttrs.item(i);
+            if (isNamespaceDeclaration(attr)) {
+                continue;
+            }
+            if (XSI_NS.equals(attr.getNamespaceURI())) {
+                if ("nil".equals(attr.getLocalName())) {
+                    nil = "true".equals(attr.getValue()) || "1".equals(attr.getValue());
+                } else if ("type".equals(attr.getLocalName())) {
+                    type = expandQName(element, attr.getValue().trim());
+                }
+                continue;
+            }
+            attrs.put(expandedName(attr), attr.getValue());
+        }
+        Attr space = element.getAttributeNodeNS(XMLConstants.XML_NS_URI, "space");
+        if (space != null) {
+            preserve = "preserve".equals(space.getValue());
+        }
+        List<Object> children = new ArrayList<>();
+        for (Object part : childParts(element, preserve)) {
+            if (part instanceof TextRun run) {
+                children.add(run.text());
+            } else {
+                children.add(projectElement((Element) part, preserve));
+            }
+        }
+        Map<String, Object> map = new LinkedHashMap<>(5);
+        map.put("name", expandedName(element));
+        map.put("attrs", new LinkedHashMap<>(attrs));
+        map.put("nil", nil);
+        map.put("type", type);
+        map.put("children", children);
+        return map;
+    }
+
+    private record TextRun(List<Node> nodes) {
+
+        String text() {
+            StringBuilder sb = new StringBuilder();
+            nodes.forEach(n -> sb.append(n.getNodeValue()));
+            return sb.toString();
+        }
+
+    }
+
+    // child elements and the text runs between them, in document order
+    private static List<Object> childParts(Element element, boolean preserve) {
+        List<Object> parts = new ArrayList<>();
+        TextRun run = null;
+        boolean hasElement = false;
+        for (Node child = element.getFirstChild(); child != null; child = child.getNextSibling()) {
+            switch (child.getNodeType()) {
+                case Node.ELEMENT_NODE -> {
+                    hasElement = true;
+                    parts.add(child);
+                    run = null;
+                }
+                case Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                    if (run == null) {
+                        run = new TextRun(new ArrayList<>());
+                        parts.add(run);
+                    }
+                    run.nodes().add(child);
+                }
+                default -> {
+                }
+            }
+        }
+        boolean dropWhitespace = hasElement && !preserve;
+        parts.removeIf(part -> part instanceof TextRun r && (r.text().isEmpty() || dropWhitespace && isXmlWhitespace(r.text())));
+        return parts;
+    }
+
+    private static boolean isXmlWhitespace(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isSpacePreserved(Element element) {
+        for (Node node = element; node != null && node.getNodeType() == Node.ELEMENT_NODE; node = node.getParentNode()) {
+            Attr space = ((Element) node).getAttributeNodeNS(XMLConstants.XML_NS_URI, "space");
+            if (space != null) {
+                return "preserve".equals(space.getValue());
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNamespaceDeclaration(Attr attr) {
+        String name = attr.getName();
+        return XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(attr.getNamespaceURI())
+                || "xmlns".equals(name) || name.startsWith("xmlns:");
+    }
+
+    private static String expandQName(Element context, String qname) {
+        int colon = qname.indexOf(':');
+        String prefix = colon == -1 ? null : qname.substring(0, colon);
+        String local = qname.substring(colon + 1);
+        String uri = "xml".equals(prefix) ? XMLConstants.XML_NS_URI : context.lookupNamespaceURI(prefix);
+        if (uri == null || uri.isEmpty()) {
+            return prefix == null ? local : qname;
+        }
+        return "{" + uri + "}" + local;
+    }
+
+    private static String localPart(String expandedName) {
+        return expandedName.startsWith("{") ? expandedName.substring(expandedName.lastIndexOf('}') + 1) : expandedName;
+    }
+
+    private static int elementOccurrence(Element element) {
+        String name = expandedName(element);
+        int occurrence = 1;
+        for (Node n = element.getPreviousSibling(); n != null; n = n.getPreviousSibling()) {
+            if (n.getNodeType() == Node.ELEMENT_NODE && name.equals(expandedName(n))) {
+                occurrence++;
+            }
+        }
+        return occurrence;
+    }
+
+    private static String escapeSegment(String segment) {
+        return segment.replace("~", "~0").replace("/", "~1");
+    }
+
+    // null for a '~' that is neither ~0 nor ~1
+    private static String unescapeSegment(String segment) {
+        StringBuilder sb = new StringBuilder(segment.length());
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c != '~') {
+                sb.append(c);
+            } else if (i + 1 < segment.length() && (segment.charAt(i + 1) == '0' || segment.charAt(i + 1) == '1')) {
+                sb.append(segment.charAt(++i) == '0' ? '~' : '/');
+            } else {
+                return null;
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The {@link #project projection} address of an element, an attribute or a text node (the text child its run
+     * forms); null for a node the projection drops: an xmlns declaration, an xsi attribute, a comment, a processing
+     * instruction or a dropped whitespace run.
+     */
+    public static String address(Node node) {
+        Deque<String> segments = new ArrayDeque<>();
+        Element element;
+        switch (node.getNodeType()) {
+            case Node.ELEMENT_NODE -> element = (Element) node;
+            case Node.ATTRIBUTE_NODE -> {
+                Attr attr = (Attr) node;
+                if (isNamespaceDeclaration(attr) || XSI_NS.equals(attr.getNamespaceURI())) {
+                    return null;
+                }
+                segments.push("@" + expandedName(attr));
+                element = attr.getOwnerElement();
+            }
+            case Node.TEXT_NODE, Node.CDATA_SECTION_NODE -> {
+                if (!(node.getParentNode() instanceof Element parent)) {
+                    return null;
+                }
+                int occurrence = 0;
+                String segment = null;
+                for (Object part : childParts(parent, isSpacePreserved(parent))) {
+                    if (part instanceof TextRun run) {
+                        occurrence++;
+                        if (run.nodes().contains(node)) {
+                            segment = "#text[" + occurrence + "]";
+                            break;
+                        }
+                    }
+                }
+                if (segment == null) {
+                    return null;
+                }
+                segments.push(segment);
+                element = parent;
+            }
+            default -> {
+                return null;
+            }
+        }
+        for (Node n = element; n != null && n.getNodeType() == Node.ELEMENT_NODE; n = n.getParentNode()) {
+            segments.push(expandedName(n) + "[" + elementOccurrence((Element) n) + "]");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String segment : segments) {
+            sb.append('/').append(escapeSegment(segment));
+        }
+        return sb.toString();
+    }
+
+    private static List<String> decodeAddress(String address) {
+        if (address == null || !address.startsWith("/") || address.length() == 1) {
+            return null;
+        }
+        List<String> segments = new ArrayList<>();
+        for (String segment : address.substring(1).split("/", -1)) {
+            String decoded = unescapeSegment(segment);
+            if (decoded == null) {
+                return null;
+            }
+            segments.add(decoded);
+        }
+        return segments;
+    }
+
+    // the expanded name a written segment name selects among those present: itself, else the one with that local part
+    private static String selectName(String written, Collection<String> present) {
+        if (present.contains(written)) {
+            return written;
+        }
+        if (written.startsWith("{")) {
+            return null;
+        }
+        String found = null;
+        for (String name : present) {
+            if (localPart(name).equals(written)) {
+                if (found != null && !found.equals(name)) {
+                    return null;
+                }
+                found = name;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * The node at a {@link #project projection} address under a document or its root element: an element, an
+     * attribute, or the first node of a text child's run; null where the address selects nothing. A segment may name
+     * an element or attribute by its bare local name where one expanded name at that level has that local part.
+     */
+    public static Node nodeAt(Node node, String address) {
+        List<String> segments = decodeAddress(address);
+        if (segments == null) {
+            return null;
+        }
+        Element root = node.getNodeType() == Node.DOCUMENT_NODE ? ((Document) node).getDocumentElement() : (Element) node;
+        Element current = null;
+        for (int i = 0; i < segments.size(); i++) {
+            String segment = segments.get(i);
+            boolean last = i == segments.size() - 1;
+            if (current == null) {
+                Step step = step(segment);
+                if (step == null || step.occurrence() != 1
+                        || !expandedName(root).equals(selectName(step.name(), List.of(expandedName(root))))) {
+                    return null;
+                }
+                current = root;
+                continue;
+            }
+            if (segment.startsWith("@")) {
+                if (!last) {
+                    return null;
+                }
+                Map<String, Attr> attrs = new LinkedHashMap<>();
+                NamedNodeMap nodeAttrs = current.getAttributes();
+                for (int j = 0; j < nodeAttrs.getLength(); j++) {
+                    Attr attr = (Attr) nodeAttrs.item(j);
+                    if (!isNamespaceDeclaration(attr) && !XSI_NS.equals(attr.getNamespaceURI())) {
+                        attrs.put(expandedName(attr), attr);
+                    }
+                }
+                String name = selectName(segment.substring(1), attrs.keySet());
+                return name == null ? null : attrs.get(name);
+            }
+            Step step = step(segment);
+            if (step == null) {
+                return null;
+            }
+            int occurrence = step.occurrence();
+            List<Object> parts = childParts(current, isSpacePreserved(current));
+            if ("#text".equals(step.name())) {
+                if (!last) {
+                    return null;
+                }
+                for (Object part : parts) {
+                    if (part instanceof TextRun run && --occurrence == 0) {
+                        return run.nodes().getFirst();
+                    }
+                }
+                return null;
+            }
+            List<String> names = new ArrayList<>();
+            for (Object part : parts) {
+                if (part instanceof Element e) {
+                    names.add(expandedName(e));
+                }
+            }
+            String name = selectName(step.name(), names);
+            Element next = null;
+            for (Object part : parts) {
+                if (part instanceof Element e && expandedName(e).equals(name) && --occurrence == 0) {
+                    next = e;
+                    break;
+                }
+            }
+            if (next == null) {
+                return null;
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /**
+     * The value at a {@link #project projection} address within a projection: an element's map, an attribute's
+     * value or a text child's string; null where the address selects nothing. Names resolve as {@link #nodeAt}.
+     */
+    @SuppressWarnings("unchecked")
+    public static Object projectionAt(Map<String, Object> projection, String address) {
+        List<String> segments = decodeAddress(address);
+        if (segments == null) {
+            return null;
+        }
+        Map<String, Object> current = null;
+        for (int i = 0; i < segments.size(); i++) {
+            String segment = segments.get(i);
+            boolean last = i == segments.size() - 1;
+            if (current == null) {
+                String rootName = (String) projection.get("name");
+                Step step = step(segment);
+                if (step == null || step.occurrence() != 1 || !rootName.equals(selectName(step.name(), List.of(rootName)))) {
+                    return null;
+                }
+                current = projection;
+                continue;
+            }
+            if (segment.startsWith("@")) {
+                if (!last) {
+                    return null;
+                }
+                Map<String, Object> attrs = (Map<String, Object>) current.get("attrs");
+                String name = selectName(segment.substring(1), attrs.keySet());
+                return name == null ? null : attrs.get(name);
+            }
+            Step step = step(segment);
+            if (step == null) {
+                return null;
+            }
+            int occurrence = step.occurrence();
+            List<Object> children = (List<Object>) current.get("children");
+            if ("#text".equals(step.name())) {
+                if (!last) {
+                    return null;
+                }
+                for (Object child : children) {
+                    if (child instanceof String text && --occurrence == 0) {
+                        return text;
+                    }
+                }
+                return null;
+            }
+            List<String> names = new ArrayList<>();
+            for (Object child : children) {
+                if (child instanceof Map<?, ?> map) {
+                    names.add((String) map.get("name"));
+                }
+            }
+            String name = selectName(step.name(), names);
+            Map<String, Object> next = null;
+            for (Object child : children) {
+                if (child instanceof Map<?, ?> map && map.get("name").equals(name) && --occurrence == 0) {
+                    next = (Map<String, Object>) map;
+                    break;
+                }
+            }
+            if (next == null) {
+                return null;
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    /**
+     * A namespace-aware document whose {@link #project projection} is the one given. Every namespace is bound to a
+     * prefix declared on the root ({@code xsi} for the schema-instance namespace, {@code nsN} for the others), so an
+     * unprefixed {@code type} keeps naming no namespace.
+     */
+    public static Document fromProjection(Map<String, Object> projection) {
+        Map<String, String> prefixes = new LinkedHashMap<>();
+        Set<String> lexicalPrefixes = new HashSet<>();
+        collectNamespaces(projection, prefixes, lexicalPrefixes);
+        int n = 0;
+        for (Map.Entry<String, String> entry : prefixes.entrySet()) {
+            if (XMLConstants.XML_NS_URI.equals(entry.getKey())) {
+                entry.setValue("xml");
+            } else if (XSI_NS.equals(entry.getKey()) && !lexicalPrefixes.contains("xsi")) {
+                entry.setValue("xsi");
+            } else {
+                String prefix;
+                do {
+                    prefix = "ns" + n++;
+                } while (lexicalPrefixes.contains(prefix));
+                entry.setValue(prefix);
+            }
+        }
+        Document doc = newDocument();
+        Element root = buildElement(doc, projection, prefixes);
+        prefixes.forEach((uri, prefix) -> {
+            if (!"xml".equals(prefix)) {
+                root.setAttributeNS(XMLConstants.XMLNS_ATTRIBUTE_NS_URI, "xmlns:" + prefix, uri);
+            }
+        });
+        doc.appendChild(root);
+        return doc;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void collectNamespaces(Map<String, Object> projection, Map<String, String> uris, Set<String> lexicalPrefixes) {
+        addNamespace((String) projection.get("name"), uris);
+        Map<String, Object> attrs = (Map<String, Object>) projection.get("attrs");
+        if (attrs != null) {
+            attrs.keySet().forEach(name -> addNamespace(name, uris));
+        }
+        String type = (String) projection.get("type");
+        if (Boolean.TRUE.equals(projection.get("nil")) || type != null) {
+            uris.putIfAbsent(XSI_NS, null);
+        }
+        if (type != null) {
+            if (type.startsWith("{")) {
+                addNamespace(type, uris);
+            } else if (type.indexOf(':') != -1) {
+                lexicalPrefixes.add(type.substring(0, type.indexOf(':')));
+            }
+        }
+        List<Object> children = (List<Object>) projection.get("children");
+        if (children != null) {
+            for (Object child : children) {
+                if (child instanceof Map<?, ?> map) {
+                    collectNamespaces((Map<String, Object>) map, uris, lexicalPrefixes);
+                }
+            }
+        }
+    }
+
+    private static void addNamespace(String expandedName, Map<String, String> uris) {
+        if (expandedName.startsWith("{")) {
+            uris.putIfAbsent(expandedName.substring(1, expandedName.lastIndexOf('}')), null);
+        }
+    }
+
+    private static String qualifiedName(String expandedName, Map<String, String> prefixes) {
+        if (!expandedName.startsWith("{")) {
+            return expandedName;
+        }
+        String uri = expandedName.substring(1, expandedName.lastIndexOf('}'));
+        return prefixes.get(uri) + ":" + localPart(expandedName);
+    }
+
+    private static String namespaceOf(String expandedName) {
+        return expandedName.startsWith("{") ? expandedName.substring(1, expandedName.lastIndexOf('}')) : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Element buildElement(Document doc, Map<String, Object> projection, Map<String, String> prefixes) {
+        String name = (String) projection.get("name");
+        Element element = doc.createElementNS(namespaceOf(name), qualifiedName(name, prefixes));
+        Map<String, Object> attrs = (Map<String, Object>) projection.get("attrs");
+        if (attrs != null) {
+            attrs.forEach((attrName, value) ->
+                    element.setAttributeNS(namespaceOf(attrName), qualifiedName(attrName, prefixes), value == null ? "" : value.toString()));
+        }
+        if (Boolean.TRUE.equals(projection.get("nil"))) {
+            element.setAttributeNS(XSI_NS, prefixes.get(XSI_NS) + ":nil", "true");
+        }
+        String type = (String) projection.get("type");
+        if (type != null) {
+            element.setAttributeNS(XSI_NS, prefixes.get(XSI_NS) + ":type", qualifiedName(type, prefixes));
+        }
+        List<Object> children = (List<Object>) projection.get("children");
+        if (children != null) {
+            for (Object child : children) {
+                if (child instanceof Map<?, ?> map) {
+                    element.appendChild(buildElement(doc, (Map<String, Object>) map, prefixes));
+                } else if (child != null) {
+                    element.appendChild(doc.createTextNode(child.toString()));
+                }
+            }
+        }
+        return element;
     }
 
     // ========== XPath utilities ==========

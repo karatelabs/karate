@@ -85,13 +85,15 @@ public class HttpLogger {
     }
 
     public void logBody(StringBuilder sb, byte[] body, ResourceType rt, LogMask mask) {
+        logBody(sb, body, rt, mask, rt == ResourceType.XML);
+    }
+
+    /** {@code xmlType}: the body's media type is XML ({@link LogMask#isXmlMediaType}). */
+    public void logBody(StringBuilder sb, byte[] body, ResourceType rt, LogMask mask, boolean xmlType) {
         if (body == null) {
             return;
         }
-        String text = FileUtils.toString(body);
-        if (mask != null) {
-            text = mask.maskBody(text);
-        }
+        String text = mask == null ? FileUtils.toString(body) : mask.maskBody(body, xmlType);
         if (rt == ResourceType.JSON && StringUtils.looksLikeJson(text)) {
             // Re-parse so we control the format. pretty=true expands to indented multi-line;
             // pretty=false collapses to a single line. Then colorize for ANSI rendering
@@ -165,7 +167,7 @@ public class HttpLogger {
                 } else {
                     body = request.getBody();
                 }
-                logBody(full, body, rt, m);
+                logBody(full, body, rt, m, LogMask.isXmlMediaType(request.getContentType()));
             }
             if (capture) {
                 capture(full.toString());
@@ -206,7 +208,7 @@ public class HttpLogger {
             int headersEnd = full.length();
             ResourceType rt = response.getResourceType();
             if (details && (capture || trace) && rt != null && !rt.isBinary()) {
-                logBody(full, response.getBodyBytes(), rt, m);
+                logBody(full, response.getBodyBytes(), rt, m, LogMask.isXmlMediaType(response.getContentType()));
             }
             if (capture) {
                 capture(full.toString());

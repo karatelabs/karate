@@ -348,7 +348,7 @@ public class HttpUtils {
                     try {
                         return Xml.toXmlDoc(raw, xmlNamespaceAware);
                     } catch (Exception e) {
-                        logger.trace("failed to parse xml: {}", e.getMessage());
+                        logger.trace("failed to parse xml"); // the parser's message can quote the body
                         if (strict) {
                             throw e;
                         }
@@ -413,7 +413,7 @@ public class HttpUtils {
             try {
                 return Xml.toXmlDoc(raw, xmlNamespaceAware);
             } catch (Exception e) {
-                logger.trace("declared xml failed to parse, keeping raw string: {}", e.getMessage());
+                logger.trace("declared xml failed to parse, keeping raw string");
                 return raw;
             }
         }
