@@ -443,7 +443,8 @@ public class FeatureRuntime implements Callable<FeatureResult> {
             }
             for (ExamplesTable table : tables) {
                 if (table.getTable().isDynamic()) {
-                    if (selector.shouldSelect(outline.previewScenario(table.getTable().getDynamicExpression(), -1,
+                    // the table counts as one whatever a scenarioFilter makes of its rows, which do not exist yet
+                    if (selector.selected(outline.previewScenario(table.getTable().getDynamicExpression(), -1,
                             table.getLine(), table.getTags()))) {
                         total++;
                     }
@@ -913,6 +914,11 @@ public class FeatureRuntime implements Callable<FeatureResult> {
         }
 
         private boolean shouldSelect(Scenario scenario) {
+            return selected(scenario)
+                    && (suite == null || suite.scenarioFilter == null || !isTopLevel() || suite.scenarioFilter.test(scenario));
+        }
+
+        private boolean selected(Scenario scenario) {
             // Check line filter first (if specified).
             // Two sources, in priority order:
             //   1. Per-call line filter from call('file.feature:N') — always

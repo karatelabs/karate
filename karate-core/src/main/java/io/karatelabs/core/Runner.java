@@ -282,6 +282,7 @@ public final class Runner {
         private Map<String, String> systemEnv;
         private UnaryOperator<String> outputMask;
         private FailureText failureText;
+        private java.util.function.Predicate<io.karatelabs.gherkin.Scenario> scenarioFilter;
         private final Map<String, Object> globals = new java.util.LinkedHashMap<>();
         private LogLevel logLevel = LogLevel.DEBUG;
         private String consoleLevel; // SLF4J/Logback level; null = inherit (logback.xml default)
@@ -408,6 +409,17 @@ public final class Runner {
          */
         public Builder scenarioName(String name) {
             this.scenarioName = name;
+            return this;
+        }
+
+        /**
+         * Narrows what the paths, tags, lines and name select: a top-level scenario runs only if
+         * {@code filter} accepts it too. An Outline's example is offered once its row exists, a
+         * dynamic table's included, carrying its {@code getExampleIndex()}, and before it runs —
+         * so one example of a table whose rows share a line can be run alone.
+         */
+        public Builder scenarioFilter(java.util.function.Predicate<io.karatelabs.gherkin.Scenario> filter) {
+            this.scenarioFilter = filter;
             return this;
         }
 
@@ -1015,6 +1027,7 @@ public final class Runner {
         Map<String, String> getSystemEnv() { return systemEnv; }
         UnaryOperator<String> getOutputMask() { return outputMask; }
         FailureText getFailureText() { return failureText; }
+        java.util.function.Predicate<io.karatelabs.gherkin.Scenario> getScenarioFilter() { return scenarioFilter; }
         Map<Path, byte[]> getOverlays() { return overlays; }
         Map<String, Object> getProgrammaticGlobals() { return globals; }
         List<RunListener> getListeners() { return listeners; }

@@ -2209,7 +2209,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
                 sr.addEmbed(new StepResult.Embed(bytes, "image/png", "screenshot.png"));
             }
         } catch (Throwable t) {
-            logger.warn("screenshotOnFailure: capture failed, continuing: {}", t.toString());
+            logger.warn("screenshotOnFailure: capture failed, continuing: {}", logText(t));
         }
     }
 
@@ -2241,14 +2241,20 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             Map<String, Object> info = buildStepFailureInfo(sr, decision);
             callable.call(null, new Object[]{info});
         } catch (Throwable t) {
-            logger.warn("onStepFailure hook threw, continuing: {}", t.toString());
+            logger.warn("onStepFailure hook threw, continuing: {}", logText(t));
         }
+    }
+
+    /** What a log line says of a failure raised while one is handled: as the run renders failure text, if it does. */
+    private String logText(Throwable t) {
+        Suite suite = featureRuntime == null ? null : featureRuntime.getSuite();
+        return suite != null && suite.rendersFailureText() ? suite.failureText(t, this) : t.toString();
     }
 
     private Map<String, Object> buildStepFailureInfo(StepResult sr, FailureDecision decision) {
         Map<String, Object> info = new LinkedHashMap<>();
-        Throwable err = sr.getError();
-        info.put("error", err == null ? null : err.getMessage());
+        // the step's text as the run writes it: the hook can attach or log what it is given
+        info.put("error", sr.getErrorMessage());
         Step step = sr.getStep();
         if (step != null) {
             Map<String, Object> stepInfo = new LinkedHashMap<>();
@@ -2299,7 +2305,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         try {
             suite.fireEvent(ErrorRunEvent.of(sr, this));
         } catch (Throwable t) {
-            logger.warn("ErrorRunEvent dispatch failed, continuing: {}", t.toString());
+            logger.warn("ErrorRunEvent dispatch failed, continuing: {}", logText(t));
         }
     }
 

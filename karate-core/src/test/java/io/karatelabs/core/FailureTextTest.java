@@ -182,4 +182,72 @@ class FailureTextTest {
         assertFalse(files.contains(SECRET));
         assertTrue(files.contains(FailureText.WITHHELD));
     }
+
+    private SuiteResult runHooks(Path reports, FailureText renderer) throws Exception {
+        Path feature = tempDir.resolve("hooks.feature");
+        Files.writeString(feature, """
+                Feature: failure hooks
+
+                Scenario: a hook that attaches and logs what it is given
+                * configure onStepFailure = function(info){ info.embed(info.error, 'text/plain', 'diagnostic'); karate.log('hook was given', info.error) }
+                * configure afterScenario = function(){ karate.log('scenario info', karate.info.errorMessage) }
+                * match karate.properties['secret'] == 'other'
+
+                Scenario: a hook that throws
+                * configure onStepFailure = function(info){ throw new Error('hook saw ' + karate.properties['secret']) }
+                * match 1 == 2
+                """);
+        Runner.Builder builder = Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reports)
+                .outputJsonLines(true)
+                .outputHtmlReport(true)
+                .outputConsoleSummary(false)
+                .systemProperty("secret", SECRET);
+        if (renderer != null) {
+            builder.failureText(renderer);
+        }
+        return builder.parallel(1);
+    }
+
+    /** {@code karate.log} writes through this logger, which the test configuration keeps at WARN. */
+    private static void scenarioLog(ch.qos.logback.classic.Level level) {
+        ((Logger) LoggerFactory.getLogger("karate.scenario")).setLevel(level);
+    }
+
+    @Test
+    void aStepFailureHookAndTheScenariosInfoAreGivenTheRenderedTextAndAThrowingHookIsLoggedRendered() throws Exception {
+        Path reports = tempDir.resolve("hooks-rendered");
+        scenarioLog(ch.qos.logback.classic.Level.INFO);
+        SuiteResult result;
+        try {
+            result = runHooks(reports, (error, runtime) -> "rendered " + error.getClass().getSimpleName());
+        } finally {
+            scenarioLog(ch.qos.logback.classic.Level.WARN);
+        }
+        assertEquals(2, result.getScenarioFailedCount());
+        String raw = result.getFeatureResults().getFirst().getScenarioResults().getFirst().getError().getMessage();
+        assertTrue(raw.contains(SECRET), raw);
+        String files = written(reports);
+        assertFalse(files.contains(SECRET), "the value is in a report file");
+        assertFalse(files.contains(java.util.Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8))),
+                "the step's own message is attached to the report");
+        String logged = logged();
+        assertFalse(logged.contains(SECRET), "the value is in a log line: " + logged);
+        assertTrue(logged.contains("hook was given rendered "), logged);
+        assertTrue(logged.contains("scenario info rendered "), logged);
+        assertTrue(logged.contains("onStepFailure hook threw, continuing: rendered "), logged);
+    }
+
+    @Test
+    void withNoRendererAStepFailureHookIsGivenTheStepsOwnMessage() throws Exception {
+        Path reports = tempDir.resolve("hooks-plain");
+        SuiteResult result = runHooks(reports, null);
+        String raw = result.getFeatureResults().getFirst().getScenarioResults().getFirst().getError().getMessage();
+        String files = written(reports);
+        assertTrue(files.contains(java.util.Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8)))
+                || files.contains(raw), "the hook attached the message it was given");
+        assertTrue(logged().contains("onStepFailure hook threw, continuing: "), logged());
+        assertTrue(logged().contains("hook saw " + SECRET), logged());
+    }
 }

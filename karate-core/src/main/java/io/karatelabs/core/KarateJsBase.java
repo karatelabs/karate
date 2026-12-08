@@ -209,7 +209,8 @@ abstract class KarateJsBase implements SimpleObject {
         info.put("scenarioDescription", s.getDescription());
         ScenarioRuntime rt = getRuntime();
         if (rt != null && rt.getError() != null) {
-            info.put("errorMessage", rt.getError().getMessage());
+            FeatureRuntime fr = rt.getFeatureRuntime();
+            info.put("errorMessage", Suite.failureText(fr == null ? null : fr.getSuite(), rt.getError(), rt));
         }
         return info;
     }

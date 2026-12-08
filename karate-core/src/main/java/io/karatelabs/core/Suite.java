@@ -107,6 +107,8 @@ public class Suite {
     public final boolean skipTagFiltering;
     public final Map<String, Set<Integer>> lineFilters;
     public final String scenarioName;
+    /** {@code Runner.Builder.scenarioFilter}; null when none. */
+    final java.util.function.Predicate<io.karatelabs.gherkin.Scenario> scenarioFilter;
     /** {@code Runner.Builder.runId}, else a random UUID: the id every event envelope of this run carries. */
     public final String runId;
     /** {@code Runner.Builder.ideEvents} — see {@link #fireEvent}. */
@@ -315,6 +317,7 @@ public class Suite {
         this.scenarioName = rawScenarioName == null || rawScenarioName.trim().isEmpty()
                 ? null
                 : rawScenarioName.trim();
+        this.scenarioFilter = builder.getScenarioFilter();
         this.debugInterceptor = builder.getDebugInterceptor();
         this.debugPointFactory = builder.getDebugPointFactory();
         this.runId = builder.getRunId() != null ? builder.getRunId() : UUID.randomUUID().toString();
