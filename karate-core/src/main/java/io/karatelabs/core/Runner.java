@@ -281,6 +281,7 @@ public final class Runner {
         private Map<String, String> systemProperties;
         private Map<String, String> systemEnv;
         private UnaryOperator<String> outputMask;
+        private FailureText failureText;
         private final Map<String, Object> globals = new java.util.LinkedHashMap<>();
         private LogLevel logLevel = LogLevel.DEBUG;
         private String consoleLevel; // SLF4J/Logback level; null = inherit (logback.xml default)
@@ -468,6 +469,16 @@ public final class Runner {
          */
         public Builder outputMask(UnaryOperator<String> mask) {
             this.outputMask = mask;
+            return this;
+        }
+
+        /**
+         * Renders each failure's text before the run writes it ({@link FailureText}): reports, the
+         * JSONL stream and the run's log lines carry the rendering, and the in-memory results keep
+         * the error. Unset, a failure is written as its own message.
+         */
+        public Builder failureText(FailureText renderer) {
+            this.failureText = renderer;
             return this;
         }
 
@@ -1003,6 +1014,7 @@ public final class Runner {
         Map<String, String> getSystemProperties() { return systemProperties; }
         Map<String, String> getSystemEnv() { return systemEnv; }
         UnaryOperator<String> getOutputMask() { return outputMask; }
+        FailureText getFailureText() { return failureText; }
         Map<Path, byte[]> getOverlays() { return overlays; }
         Map<String, Object> getProgrammaticGlobals() { return globals; }
         List<RunListener> getListeners() { return listeners; }

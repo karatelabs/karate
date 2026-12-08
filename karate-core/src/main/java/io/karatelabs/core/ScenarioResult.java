@@ -497,6 +497,12 @@ public class ScenarioResult implements Comparable<ScenarioResult> {
         return failedStep == null ? null : failedStep.getError();
     }
 
+    /** Whether the failure's text is a {@link FailureText}'s rendering ({@link StepResult#isErrorTextRendered()}). */
+    public boolean isFailureTextRendered() {
+        StepResult failedStep = firstFailedStep();
+        return failedStep != null && failedStep.isErrorTextRendered();
+    }
+
     /**
      * The failure decorated so the feature-file location travels with the {@link Throwable}
      * itself — for surfaces that re-throw or dump the error raw (JUnit / surefire, the fluent

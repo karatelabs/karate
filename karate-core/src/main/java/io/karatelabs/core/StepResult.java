@@ -45,6 +45,9 @@ public class StepResult {
     private final long startTime;
     private final long durationNanos;
     private final Throwable error;
+    /** The error's text as the run writes it, where a {@link FailureText} rendered it. */
+    private String errorText;
+    private boolean errorTextRendered;
     private String log;
     private List<Embed> embeds;
     private List<FeatureResult> callResults;  // For call steps - called feature results (V1 style)
@@ -242,8 +245,23 @@ public class StepResult {
         return status == Status.CANCELLED;
     }
 
+    /** The error's text as reports and the event stream write it: its rendering where the run has a {@link FailureText}. */
     public String getErrorMessage() {
-        return error != null ? error.getMessage() : null;
+        return errorTextRendered ? errorText : error != null ? error.getMessage() : null;
+    }
+
+    /** Whether {@link #getErrorMessage()} is a {@link FailureText}'s rendering: the error's own message, stack and causes are then not written. */
+    public boolean isErrorTextRendered() {
+        return errorTextRendered;
+    }
+
+    /** Renders the error's text through the suite's {@link FailureText}, where it has one. */
+    StepResult rendered(Suite suite, ScenarioRuntime runtime) {
+        if (error != null && suite != null && suite.rendersFailureText()) {
+            errorText = suite.failureText(error, runtime);
+            errorTextRendered = true;
+        }
+        return this;
     }
 
     /**
@@ -282,7 +300,7 @@ public class StepResult {
         long endTime = startTime + (durationNanos / 1_000_000);
         resultMap.put("endTime", endTime);
         if (error != null) {
-            resultMap.put("errorMessage", error.getMessage());
+            resultMap.put("errorMessage", getErrorMessage());
         }
         map.put("result", resultMap);
 

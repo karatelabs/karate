@@ -915,7 +915,7 @@ public final class HtmlReportWriter {
         }
 
         if (step.getError() != null) {
-            data.put("error", step.getError().getMessage());
+            data.put("error", step.getErrorMessage());
             Scenario origin = cachedFailureOrigin(step);
             if (origin != null) {
                 data.put("cachedFailureOrigin", originData(origin));

@@ -69,6 +69,11 @@ public class FeatureResult {
      * @return a FeatureResult marked as failed with a synthetic scenario containing the error
      */
     public static FeatureResult fromException(Feature feature, Throwable error, long startTime) {
+        return fromException(feature, error, startTime, null);
+    }
+
+    /** {@link #fromException(Feature, Throwable, long)}, the error's text as {@code suite} writes it ({@link FailureText}). */
+    static FeatureResult fromException(Feature feature, Throwable error, long startTime, Suite suite) {
         FeatureResult result = new FeatureResult(feature);
         result.setStartTime(startTime);
         result.setEndTime(System.currentTimeMillis());
@@ -83,8 +88,8 @@ public class FeatureResult {
         scenarioResult.setThreadName(Thread.currentThread().getName());
 
         // Add a synthetic failed step with the error
-        String errorMessage = "Feature execution failed: " + error.getMessage();
-        scenarioResult.addStepResult(StepResult.fakeFailure(errorMessage, startTime, error));
+        String errorMessage = "Feature execution failed: " + Suite.failureText(suite, error, null);
+        scenarioResult.addStepResult(StepResult.fakeFailure(errorMessage, startTime, error).rendered(suite, null));
 
         result.addScenarioResult(scenarioResult);
         return result;

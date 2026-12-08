@@ -96,6 +96,8 @@ public class Suite {
     private final Map<String, String> systemEnv;
     /** {@code Runner.Builder.outputMask}: applied to every report file at its write; null when none. */
     public final UnaryOperator<String> outputMask;
+    /** {@code Runner.Builder.failureText}; null when none. */
+    private final FailureText failureText;
     /** {@code Runner.Builder.overlay}'s bytes by absolute path: a config file among them is read from them. */
     private final Map<Path, byte[]> overlays;
     public final List<RunListener> listeners;
@@ -287,6 +289,7 @@ public class Suite {
                 : null;
         this.systemEnv = builder.getSystemEnv() != null ? Map.copyOf(builder.getSystemEnv()) : Map.of();
         this.outputMask = builder.getOutputMask();
+        this.failureText = builder.getFailureText();
         this.overlays = Map.copyOf(builder.getOverlays());
         this.listeners = List.copyOf(builder.getListeners());
         this.listenerFactories = List.copyOf(builder.getListenerFactories());
@@ -944,13 +947,17 @@ public class Suite {
             fr = new FeatureRuntime(this, feature);
             return fr.call();
         } catch (Exception e) {
-            logger.error("Unexpected error running feature '{}': {}", feature.getName(), e.getMessage(), e);
+            if (failureText == null) {
+                logger.error("Unexpected error running feature '{}': {}", feature.getName(), e.getMessage(), e);
+            } else {
+                logger.error("Unexpected error running feature '{}': {}", feature.getName(), failureText(e, null));
+            }
             if (fr != null && fr.exitFired()) {
                 // the feature ran and its result reached every listener (fireEvent delivers past a failing
                 // one); a FEATURE_EXIT listener's failure is logged, never a second result for the stream
                 return fr.getResult();
             }
-            FeatureResult result = FeatureResult.fromException(feature, e, startTime);
+            FeatureResult result = FeatureResult.fromException(feature, e, startTime, this);
             for (ScenarioResult sr : result.getScenarioResults()) {
                 if (sr.getExecutionIndex() == 0) {
                     sr.setExecutionIndex(nextExecutionIndex());
@@ -1723,6 +1730,34 @@ public class Suite {
 
     public boolean isSkipTagFiltering() {
         return skipTagFiltering;
+    }
+
+    /** Whether {@code Runner.Builder.failureText} renders what this run writes about a failure. */
+    public boolean rendersFailureText() {
+        return failureText != null;
+    }
+
+    /**
+     * A failure's text as this run writes it: {@code Runner.Builder.failureText}'s rendering, else the
+     * error's own message. {@code runtime} is the scenario it failed in, or null.
+     */
+    public String failureText(Throwable error, ScenarioRuntime runtime) {
+        if (error == null) {
+            return null;
+        }
+        if (failureText == null) {
+            return error.getMessage();
+        }
+        try {
+            return failureText.render(error, runtime);
+        } catch (RuntimeException e) {
+            return FailureText.WITHHELD;
+        }
+    }
+
+    /** {@link #failureText(Throwable, ScenarioRuntime)} where there may be no suite. */
+    static String failureText(Suite suite, Throwable error, ScenarioRuntime runtime) {
+        return suite != null ? suite.failureText(error, runtime) : error == null ? null : error.getMessage();
     }
 
 }

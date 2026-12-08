@@ -1212,7 +1212,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // The step's text is a label, the error carries the detail: the HTML report, JUnit XML and
             // Cucumber JSON all render the error beside the step, so a full message here reads twice.
             String label = configError instanceof ConfigException ce ? ce.configName + " failed" : "config failed";
-            StepResult failure = StepResult.synthetic(label, StepResult.Status.FAILED, now, configError);
+            StepResult failure = StepResult.synthetic(label, StepResult.Status.FAILED, now, configError)
+                    .rendered(suite, this);
             LogContext ctx = LogContext.get();
             failure.setLog(ctx.collect());
             List<StepResult.Embed> configEmbeds = ctx.collectEmbeds();
@@ -1308,7 +1309,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
                 List<StepResult> appended = LogContext.get().collectPendingSteps();
                 if (appended != null) {
                     for (StepResult ap : appended) {
-                        result.addStepResult(ap);
+                        result.addStepResult(ap.rendered(suite, this));
                     }
                 }
 
@@ -1370,8 +1371,10 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             error = t;
             stopped = true;
             if (!exitFired) {
-                StepResult failure = StepResult.synthetic("Scenario execution failed: " + t,
-                        StepResult.Status.FAILED, System.currentTimeMillis(), t);
+                Suite running = featureRuntime != null ? featureRuntime.getSuite() : null;
+                StepResult failure = StepResult.synthetic("Scenario execution failed: "
+                                + (running != null && running.rendersFailureText() ? running.failureText(t, this) : t),
+                        StepResult.Status.FAILED, System.currentTimeMillis(), t).rendered(running, this);
                 failure.setLog(LogContext.get().collect());
                 result.addStepResult(failure);
                 if (aborted) {
@@ -1580,7 +1583,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             parsed = synthScenario.getSteps().get(0);
         } catch (Exception e) {
             Step fakeStep = new Step(scenario, -1);
-            return StepResult.failed(fakeStep, startTime, 0, e);
+            return StepResult.failed(fakeStep, startTime, 0, e)
+                    .rendered(featureRuntime != null ? featureRuntime.getSuite() : null, this);
         }
         Step fakeStep = new Step(synthScenario, -1);
         fakeStep.setLine(parsed.getLine());
@@ -2293,7 +2297,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             return;
         }
         try {
-            suite.fireEvent(ErrorRunEvent.of(sr.getError(), this));
+            suite.fireEvent(ErrorRunEvent.of(sr, this));
         } catch (Throwable t) {
             logger.warn("ErrorRunEvent dispatch failed, continuing: {}", t.toString());
         }
@@ -2470,7 +2474,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             callable.call(null);
             return null;
         } catch (Exception e) {
-            logger.warn("{} hook failed: {}", hookName, e.getMessage());
+            logger.warn("{} hook failed: {}", hookName,
+                    Suite.failureText(featureRuntime != null ? featureRuntime.getSuite() : null, e, this));
             return e;
         }
     }
@@ -2501,7 +2506,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
 
         long durationNanos = System.nanoTime() - startNanos;
         StepResult.Status status = err == null ? StepResult.Status.PASSED : StepResult.Status.FAILED;
-        StepResult sr = StepResult.hook(hookName, status, startTime, durationNanos, err);
+        StepResult sr = StepResult.hook(hookName, status, startTime, durationNanos, err)
+                .rendered(featureRuntime != null ? featureRuntime.getSuite() : null, this);
         List<FeatureResult> calls = executor.drainCallResults();
         if (calls != null && !calls.isEmpty()) {
             sr.setCallResults(calls);

@@ -32,12 +32,18 @@ import java.util.Map;
 public record ErrorRunEvent(
         ScenarioRuntime scenarioRuntime,
         Throwable error,
+        String message,
         long timeStamp,
         long sequence
 ) implements RunEvent {
 
     public static ErrorRunEvent of(Throwable error, ScenarioRuntime sr) {
-        return new ErrorRunEvent(sr, error, System.currentTimeMillis(), 0);
+        return new ErrorRunEvent(sr, error, error == null ? null : error.getMessage(), System.currentTimeMillis(), 0);
+    }
+
+    /** The failed step's error, its {@code message} as the run writes it ({@link StepResult#getErrorMessage()}). */
+    public static ErrorRunEvent of(StepResult failed, ScenarioRuntime sr) {
+        return new ErrorRunEvent(sr, failed.getError(), failed.getErrorMessage(), System.currentTimeMillis(), 0);
     }
 
     @Override
@@ -57,7 +63,7 @@ public record ErrorRunEvent(
 
     @Override
     public ErrorRunEvent withSequence(long sequence) {
-        return new ErrorRunEvent(scenarioRuntime, error, timeStamp, sequence);
+        return new ErrorRunEvent(scenarioRuntime, error, message, timeStamp, sequence);
     }
 
     @Override
@@ -73,7 +79,7 @@ public record ErrorRunEvent(
             }
         }
         if (error != null) {
-            map.put("message", error.getMessage());
+            map.put("message", message);
             map.put("type", error.getClass().getSimpleName());
         }
         return map;

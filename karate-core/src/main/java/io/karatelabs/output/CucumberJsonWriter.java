@@ -352,7 +352,7 @@ public final class CucumberJsonWriter {
         result.put("duration", sr.getDurationNanos());
 
         if (sr.isFailed() && sr.getError() != null) {
-            result.put("error_message", sr.getError().getMessage());
+            result.put("error_message", sr.getErrorMessage());
         }
 
         map.put("result", result);

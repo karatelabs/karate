@@ -310,9 +310,9 @@ public class StepExecutor {
             Throwable failure = ExtHint.decorate(e, suite);
             // once the run is cancelled a throw here is the cancel arriving (an aborted call, a stopped
             // nested feature), not a verdict on the test
-            StepResult result = suite != null && suite.isCancelled()
+            StepResult result = (suite != null && suite.isCancelled()
                     ? StepResult.cancelled(step, startTime, elapsedNanos, failure)
-                    : StepResult.failed(step, startTime, elapsedNanos, failure);
+                    : StepResult.failed(step, startTime, elapsedNanos, failure)).rendered(getSuite(), runtime);
             collectLogsAndEmbeds(result);
 
             // Notify interceptor of failed step execution

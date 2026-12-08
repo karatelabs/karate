@@ -349,7 +349,7 @@ public class FeatureRuntime implements Callable<FeatureResult> {
             lastExecuted = sr;
 
         } catch (Exception e) {
-            logger.error("Error executing scenario '{}': {}", scenario.getName(), e.getMessage());
+            logger.error("Error executing scenario '{}': {}", scenario.getName(), Suite.failureText(suite, e, null));
             scenarioResult = createErrorScenarioResult(scenario, e);
         } finally {
             // Release locks
@@ -394,7 +394,7 @@ public class FeatureRuntime implements Callable<FeatureResult> {
             }
         } catch (Exception e) {
             // Handle unexpected errors during scenario execution
-            logger.error("Error executing scenario '{}': {}", scenario.getName(), e.getMessage());
+            logger.error("Error executing scenario '{}': {}", scenario.getName(), Suite.failureText(suite, e, null));
             scenarioResult = createErrorScenarioResult(scenario, e);
         } finally {
             // Release locks (only for top-level features)
@@ -509,8 +509,8 @@ public class FeatureRuntime implements Callable<FeatureResult> {
         scenarioResult.setEndTime(now);
         scenarioResult.setThreadName(Thread.currentThread().getName());
 
-        String errorMessage = "Scenario execution failed: " + error.getMessage();
-        scenarioResult.addStepResult(StepResult.fakeFailure(errorMessage, now, error));
+        String errorMessage = "Scenario execution failed: " + Suite.failureText(suite, error, null);
+        scenarioResult.addStepResult(StepResult.fakeFailure(errorMessage, now, error).rendered(suite, null));
 
         return scenarioResult;
     }
@@ -528,8 +528,8 @@ public class FeatureRuntime implements Callable<FeatureResult> {
                 try {
                     callable.call(null);
                 } catch (Exception e) {
-                    logger.warn("afterFeature hook failed: {}", e.getMessage());
-                    appendHookFailure(sr.getResult(), "afterFeature", e);
+                    logger.warn("afterFeature hook failed: {}", Suite.failureText(suite, e, sr));
+                    appendHookFailure(sr, "afterFeature", e);
                 }
             });
         }
@@ -585,8 +585,8 @@ public class FeatureRuntime implements Callable<FeatureResult> {
             try {
                 callable.call(null);
             } catch (Exception e) {
-                logger.warn("afterScenarioOutline hook failed: {}", e.getMessage());
-                appendHookFailure(sr.getResult(), "afterScenarioOutline", e);
+                logger.warn("afterScenarioOutline hook failed: {}", Suite.failureText(suite, e, sr));
+                appendHookFailure(sr, "afterScenarioOutline", e);
             }
         }
     }
@@ -594,10 +594,11 @@ public class FeatureRuntime implements Callable<FeatureResult> {
     /**
      * Attach a fake failure step to a scenario result so a hook exception surfaces in reports.
      */
-    private void appendHookFailure(ScenarioResult scenarioResult, String hookName, Throwable error) {
+    private void appendHookFailure(ScenarioRuntime sr, String hookName, Throwable error) {
         long now = System.currentTimeMillis();
+        ScenarioResult scenarioResult = sr.getResult();
         scenarioResult.addStepResult(StepResult.fakeFailure(
-                hookName + " hook failed: " + error.getMessage(), now, error));
+                hookName + " hook failed: " + Suite.failureText(suite, error, sr), now, error).rendered(suite, sr));
         scenarioResult.setEndTime(now);
     }
 

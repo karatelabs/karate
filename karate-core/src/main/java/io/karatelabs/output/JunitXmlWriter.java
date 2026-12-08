@@ -293,8 +293,8 @@ public final class JunitXmlWriter {
 
         xml.append("<failure message=\"").append(escape(truncate(message, 1000))).append("\">");
 
-        // Include stacktrace if available
-        if (error != null) {
+        // Include stacktrace if available; a rendered failure text stands in for the error's own
+        if (error != null && !sr.isFailureTextRendered()) {
             xml.append(escape(getStackTrace(error)));
         } else {
             xml.append(escape(message));
