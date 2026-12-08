@@ -587,6 +587,23 @@ class StepCallTest {
     }
 
     @Test
+    void testTopLevelRunFeatureAbsolutePathIsHostPath() throws Exception {
+        // runFeature's path is an invoked path, like Runner.path(): an absolute path is the
+        // filesystem location, not a reference re-anchored under the working directory
+        Path feature = tempDir.resolve("absolute.feature");
+        Files.writeString(feature, """
+            Feature:
+            Scenario:
+            * def greeting = 'hello ' + name
+            """);
+
+        FeatureResult fr = Runner.runFeature(feature.toAbsolutePath().toString(), java.util.Map.of("name", "world"));
+
+        assertTrue(fr.isPassed(), "absolute path should run: " + fr.getFailureMessage());
+        assertEquals("hello world", fr.getResultVariables().get("greeting"));
+    }
+
+    @Test
     void testArgVariableWithAssignment() throws Exception {
         // Tests that __arg is available even when call result is assigned to a variable
         // See https://github.com/karatelabs/karate/pull/1436

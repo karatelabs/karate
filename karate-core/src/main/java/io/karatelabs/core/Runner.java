@@ -137,6 +137,26 @@ public final class Runner {
     }
 
     /**
+     * The feature a caller of {@code runFeature} names is an <em>invoked</em> path, like one given
+     * to {@link #path(String...)}: an absolute path keeps its operating-system meaning (a leading
+     * {@code /} is the filesystem root). Anything else — {@code classpath:}, {@code file:}, or a
+     * relative path — resolves as a reference against the project root.
+     */
+    static Resource invokedFeature(String path, Path root, Path classpathRoot) {
+        if (path != null && !path.startsWith("classpath:") && !path.startsWith("file:")) {
+            try {
+                Path asGiven = Path.of(path);
+                if (asGiven.isAbsolute()) {
+                    return Resource.from(asGiven, root, classpathRoot);
+                }
+            } catch (InvalidPathException e) {
+                // not a host path — let the reference rules report it
+            }
+        }
+        return Resource.path(path, root, classpathRoot);
+    }
+
+    /**
      * Run a single feature with arguments, optional PerfHook, tag filter, and a
      * pre-configured {@link Builder} template (env, configDir, systemProperties).
      * <p>
@@ -219,7 +239,7 @@ public final class Runner {
 
         // read the feature AFTER the Suite exists, so it is anchored on THE root the same way
         // every other lane's features are (this is the one place that used to root at the CWD)
-        Feature feature = Feature.read(Resource.path(path, suite.getRoot(), suite.getClasspathRoot()));
+        Feature feature = Feature.read(invokedFeature(path, suite.getRoot(), suite.getClasspathRoot()));
 
         // Set PerfHook if provided (for Gatling integration)
         if (perfHook != null) {
