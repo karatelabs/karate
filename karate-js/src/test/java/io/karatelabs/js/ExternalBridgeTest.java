@@ -334,6 +334,27 @@ class ExternalBridgeTest extends EvalBase {
     @Test
     void testJavaToConversion() {
         assertEquals(DemoUtils.class, eval("var DemoUtils = Java.type('io.karatelabs.js.DemoUtils'); Java.to(DemoUtils)"));
+        // a typed array from a JS array
+        assertEquals("a,b", eval("java.lang.String.join(',', Java.to(['a', 'b'], 'java.lang.String[]'))"));
+        assertEquals("[1, 2]", eval("java.util.Arrays.toString(Java.to([1, 2], 'int[]'))"));
+        assertEquals("[[1], [2]]", eval("java.util.Arrays.deepToString(Java.to([[1], [2]], 'int[][]'))"));
+        // no type, or a type the value already is: the Java value
+        assertEquals(List.of("a", "b"), eval("Java.to(['a', 'b'])"));
+        assertEquals(Map.of("x", 1), eval("Java.to({ x: 1 }, 'java.util.Map')"));
+        assertEquals(Map.of("x", 1), eval("Java.to({ x: 1 }, Java.type('java.util.Map'))"));
+        assertNull(eval("Java.to(null, 'java.lang.String[]')"));
+        // a value that does not fit is an error, not a null
+        assertThrows(Exception.class, () -> eval("Java.to(['a'], 'int[]')"));
+        assertThrows(Exception.class, () -> eval("Java.to('a', 'java.util.Map')"));
+        assertThrows(Exception.class, () -> eval("Java.to([1], 'no.such.Type[]')"));
+    }
+
+    @Test
+    void testJsArrayToOverloadedArrayParameter() {
+        // only the overload whose element type fits is chosen, whatever order the JVM lists them in
+        assertEquals("[a, b]", eval("java.util.Arrays.toString(['a', 'b'])"));
+        assertEquals("[1.5, 2.5]", eval("java.util.Arrays.toString([1.5, 2.5])"));
+        assertEquals("a,b", eval("java.lang.String.join(',', ['a', 'b'])"));
     }
 
     @Test

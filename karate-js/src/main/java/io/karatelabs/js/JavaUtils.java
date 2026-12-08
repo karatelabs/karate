@@ -337,7 +337,9 @@ public class JavaUtils {
             return method.invoke(object, invokeArgs);
         }
         Class<?>[] paramTypes = method.getParameterTypes();
-        if (paramTypes.length > 0 && paramTypes[paramTypes.length - 1].equals(Object[].class)) {
+        // pack trailing args into a non-varargs Object[] parameter, unless the caller already passed one
+        if (paramTypes.length > 0 && paramTypes[paramTypes.length - 1].equals(Object[].class)
+                && !(args.length == paramTypes.length && args[args.length - 1] instanceof Object[])) {
             List<Object> argsList = new ArrayList<>();
             for (int i = 0; i < (paramTypes.length - 1); i++) {
                 argsList.add(args[i]);
@@ -482,7 +484,26 @@ public class JavaUtils {
         return type.isAssignableFrom(arg.getClass());
     }
 
+    /**
+     * Whether a method with these parameter types accepts {@code args}. A JS array (a List)
+     * matches an array parameter only if every element fits the component type, and is
+     * converted to that array in {@code args} only once the whole signature has matched, so
+     * a rejected overload neither throws nor leaves the next candidate a converted argument.
+     */
     private static boolean match(Class<?>[] types, Object[] args) {
+        Object[] converted = new Object[args.length];
+        boolean matched = matchArgs(types, args, converted);
+        if (matched) {
+            for (int i = 0; i < args.length; i++) {
+                if (converted[i] != null) {
+                    args[i] = converted[i];
+                }
+            }
+        }
+        return matched;
+    }
+
+    private static boolean matchArgs(Class<?>[] types, Object[] args, Object[] converted) {
         boolean lastIsArray = types.length > 0 && types[types.length - 1].isArray();
         for (int i = 0; i < types.length; i++) {
             if (i >= args.length) {
@@ -493,14 +514,11 @@ public class JavaUtils {
             Class<?> argType = types[i];
             if (argType.isArray()) {
                 if (arg instanceof List<?> list) {
-                    // convert list to array of correct type
-                    Class<?> arrayType = argType.getComponentType();
-                    int count = list.size();
-                    Object result = Array.newInstance(arrayType, count);
-                    for (int j = 0; j < count; j++) {
-                        Array.set(result, j, list.get(j));
+                    Object array = listToArray(list, argType.getComponentType());
+                    if (array == null) {
+                        return false;
                     }
-                    args[i] = result;
+                    converted[i] = array;
                 } else if (arg != null) {
                     if (argType.isAssignableFrom(arg.getClass())) {
                         // already the correct array type
@@ -527,6 +545,29 @@ public class JavaUtils {
             }
         }
         return types.length == args.length;
+    }
+
+    /** The list as an array of {@code componentType}, or null if an element does not fit. */
+    static Object listToArray(List<?> list, Class<?> componentType) {
+        int count = list.size();
+        Object result = Array.newInstance(componentType, count);
+        for (int j = 0; j < count; j++) {
+            Object item = list.get(j);
+            if (componentType.isArray() && item instanceof List<?> nested) { // int[][] from [[1], [2]]
+                item = listToArray(nested, componentType.getComponentType());
+                if (item == null) {
+                    return null;
+                }
+            } else if (item == null ? componentType.isPrimitive() : !matchSingle(componentType, item)) {
+                return null;
+            }
+            try {
+                Array.set(result, j, item);
+            } catch (IllegalArgumentException e) { // a narrowing the array store refuses, e.g. double into float[]
+                return null;
+            }
+        }
+        return result;
     }
 
     /**
