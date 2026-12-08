@@ -2103,6 +2103,11 @@ class EvalTest extends EvalBase {
         assertEquals("a,b", eval("var out = []; for (const [k] of [['a'], ['b']]) out.push(k); out.join()"));
         assertEquals(1, eval("var of = [1]; for (var v of of) {} v"));
         assertEquals("x", eval("var of = function() { return 'x' }\nof()"));
+        assertEquals(2, eval("let of = 2; of"));
+        assertEquals(3, eval("var fn = function(of) { return of }; fn(3)"));
+        assertEquals(3, eval("var fn = (of) => of; fn(3)"));
+        assertEquals(4, eval("var fn = of => of + 1; fn(3)"));
+        assertEquals(2, eval("var fn = function() { function of(x) { return x } return of(2) }; fn()"));
     }
 
 }
