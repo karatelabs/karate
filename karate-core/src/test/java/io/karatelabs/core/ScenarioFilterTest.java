@@ -43,6 +43,13 @@ class ScenarioFilterTest {
     @TempDir
     Path tempDir;
 
+    static final String SETUP_RAN = "scenario.filter.test.setup.ran";
+
+    /** The example at {@code index} of any table, a dynamic table being accepted so that its rows are offered. */
+    private static Predicate<Scenario> example(int index) {
+        return s -> s.getExampleIndex() == index || s.isDynamic() && s.getExampleIndex() < 0;
+    }
+
     private List<String> ran(Predicate<Scenario> filter) throws Exception {
         Path feature = tempDir.resolve("outlines.feature");
         Files.writeString(feature, """
@@ -50,6 +57,7 @@ class ScenarioFilterTest {
 
                 @setup
                 Scenario: rows
+                * eval java.lang.System.setProperty('scenario.filter.test.setup.ran', 'true')
                 * def data = [{ n: 1 }, { n: 2 }, { n: 3 }]
 
                 Scenario Outline: generated <n>
@@ -75,6 +83,7 @@ class ScenarioFilterTest {
                 Scenario: two
                 * def c = 2
                 """);
+        System.clearProperty(SETUP_RAN);
         Runner.Builder builder = Runner.path(feature.toString()).workingDir(tempDir).outputDir(tempDir.resolve("out"))
                 .outputHtmlReport(false).outputConsoleSummary(false);
         if (filter != null) {
@@ -92,14 +101,22 @@ class ScenarioFilterTest {
 
     @Test
     void aFilterOnTheExampleIndexRunsThatRowAloneOfAGeneratedTableAndAWrittenOne() throws Exception {
-        assertEquals(List.of("generated 2", "written 2"), ran(s -> s.getExampleIndex() == 1));
-        assertEquals(List.of("generated 3"), ran(s -> s.getExampleIndex() == 2));
+        assertEquals(List.of("generated 2", "written 2"), ran(example(1)));
+        assertEquals(List.of("generated 3"), ran(example(2)));
+    }
+
+    @Test
+    void aGeneratedTableTheFilterRefusesIsNeverEvaluated() throws Exception {
+        assertEquals(List.of("written 2"), ran(s -> s.getExampleIndex() == 1));
+        assertNull(System.getProperty(SETUP_RAN), "the table's expression calls the setup scenario");
+        assertEquals(List.of("generated 2", "written 2"), ran(example(1)));
+        assertEquals("true", System.getProperty(SETUP_RAN));
     }
 
     @Test
     void aCalledFeaturesScenariosAreNotOffered() throws Exception {
         // the called feature's two scenarios have no example index: were they offered, the call would select none
-        assertEquals(List.of("generated 1", "written 1"), ran(s -> s.getExampleIndex() == 0));
+        assertEquals(List.of("generated 1", "written 1"), ran(example(0)));
         assertEquals(List.of(), ran(s -> false));
     }
 }

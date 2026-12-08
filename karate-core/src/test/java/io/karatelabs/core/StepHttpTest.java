@@ -1475,6 +1475,37 @@ class StepHttpTest {
     }
 
     @Test
+    void testCharsetIsAddedToEveryRequestOfAScenarioAndStaysOffOnceConfiguredNull() {
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            String contentType = req.getHeader("Content-Type");
+            return json("{ \"contentType\": \"" + contentType + "\" }");
+        });
+
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * request { foo: 'bar' }
+            * method post
+            * match response.contentType contains 'charset=UTF-8'
+            * request { foo: 'again' }
+            * method post
+            * match response.contentType contains 'charset=UTF-8'
+            * configure charset = 'ISO-8859-1'
+            * request { foo: 'configured' }
+            * method post
+            * request { foo: 'configured again' }
+            * method post
+            * match response.contentType contains 'charset=ISO-8859-1'
+            * configure charset = null
+            * request { foo: 'off' }
+            * method post
+            * request { foo: 'off again' }
+            * method post
+            * match response.contentType !contains 'charset'
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
     void testConfigureCharsetNull() {
         // V1 behavior: configure charset = null disables auto-charset
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {

@@ -187,7 +187,7 @@ class SoapActionTest {
             * status 200
             """);
         assertPassed(sr);
-        assertEquals("application/soap+xml; action=\"urn:a\\\"b\\\\c\"",
+        assertEquals("application/soap+xml; charset=UTF-8; action=\"urn:a\\\"b\\\\c\"",
                 ((java.util.Map<?, ?>) get(sr, "response")).get("contentType"));
     }
 

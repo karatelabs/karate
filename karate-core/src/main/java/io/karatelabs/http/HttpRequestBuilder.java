@@ -70,7 +70,7 @@ public class HttpRequestBuilder implements SimpleObject {
         multiPart = null;
         body = null;
         cookies = null;
-        charset = null;
+        // charset stays: it is the configured default (`configure charset`), not one request's state
         authHandler = null;
         signedWith = null;
         retryUntil = null;

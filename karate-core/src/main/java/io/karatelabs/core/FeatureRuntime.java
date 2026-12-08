@@ -443,8 +443,8 @@ public class FeatureRuntime implements Callable<FeatureResult> {
             }
             for (ExamplesTable table : tables) {
                 if (table.getTable().isDynamic()) {
-                    // the table counts as one whatever a scenarioFilter makes of its rows, which do not exist yet
-                    if (selector.selected(outline.previewScenario(table.getTable().getDynamicExpression(), -1,
+                    // the table counts as one, if a scenarioFilter accepts it, whatever the filter makes of its rows
+                    if (selector.shouldSelect(outline.previewScenario(table.getTable().getDynamicExpression(), -1,
                             table.getLine(), table.getTags()))) {
                         total++;
                     }
@@ -681,6 +681,14 @@ public class FeatureRuntime implements Callable<FeatureResult> {
                             );
                             templateScenario.setExampleTableIndex(exampleTableIndex);
 
+                            // a scenarioFilter is offered the table before its rows exist: refused, the
+                            // expression — and any setup it calls — never runs
+                            if (!accepted(templateScenario)) {
+                                exampleTableIndex++;
+                                exampleRowIndex = 0;
+                                continue;
+                            }
+
                             // Cancelled: the rows exist only once the expression runs, so the one
                             // result recorded for the table is the outline's own (see countSelected)
                             if (suite != null && suite.isCancelled()) {
@@ -914,8 +922,11 @@ public class FeatureRuntime implements Callable<FeatureResult> {
         }
 
         private boolean shouldSelect(Scenario scenario) {
-            return selected(scenario)
-                    && (suite == null || suite.scenarioFilter == null || !isTopLevel() || suite.scenarioFilter.test(scenario));
+            return selected(scenario) && accepted(scenario);
+        }
+
+        private boolean accepted(Scenario scenario) {
+            return suite == null || suite.scenarioFilter == null || !isTopLevel() || suite.scenarioFilter.test(scenario);
         }
 
         private boolean selected(Scenario scenario) {

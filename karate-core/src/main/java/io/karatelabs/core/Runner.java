@@ -434,9 +434,11 @@ public final class Runner {
 
         /**
          * Narrows what the paths, tags, lines and name select: a top-level scenario runs only if
-         * {@code filter} accepts it too. An Outline's example is offered once its row exists, a
-         * dynamic table's included, carrying its {@code getExampleIndex()}, and before it runs —
-         * so one example of a table whose rows share a line can be run alone.
+         * {@code filter} accepts it too. An Outline's example is offered once its row exists,
+         * carrying its {@code getExampleIndex()}, and before it runs — so one example of a table
+         * whose rows share a line can be run alone. A dynamic table is offered first as a whole,
+         * {@code isDynamic()} with example index -1: refused, its expression is never evaluated
+         * and no setup it calls runs; accepted, each generated row is offered in turn.
          */
         public Builder scenarioFilter(java.util.function.Predicate<io.karatelabs.gherkin.Scenario> filter) {
             this.scenarioFilter = filter;
