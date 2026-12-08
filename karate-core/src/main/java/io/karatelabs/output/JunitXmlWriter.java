@@ -249,7 +249,8 @@ public final class JunitXmlWriter {
      * Cucumber JSON. A failed step's error follows all of that, unless the error of a failed
      * calling step already quotes it ({@code callerErrors}), so a failure that propagates up
      * a call chain is written once, under the outermost step. A called scenario under
-     * {@code @report=false} contributes no steps.
+     * {@code @report=false} contributes no steps (and the calling step's error carries only
+     * its suppressed message, see {@code StepExecutor.failIfCalledFeatureFailed}).
      */
     private static void appendStepLogs(List<StepResult> stepResults, StringBuilder sb, int depth, String callerErrors) {
         if (stepResults == null) {
@@ -290,28 +291,23 @@ public final class JunitXmlWriter {
             }
 
             // decided before the called steps are written: only text the body will show may
-            // stand in for their errors, so a redacted error never hides a visible one
+            // stand in for their errors
             String errorText = sr.isFailed() ? errorText(sr) : null;
             boolean errorShown = errorText != null && !quotedBy(callerErrors, sr.getErrorMessage());
-            boolean errorRedacted = errorShown && quotesHiddenFailure(sr, errorText);
 
             // Recurse into nested call results
             List<FeatureResult> callResults = sr.getCallResults();
             if (callResults != null) {
-                String nestedCallerErrors = !errorShown || errorRedacted ? callerErrors
+                String nestedCallerErrors = !errorShown ? callerErrors
                         : callerErrors == null ? errorText : callerErrors + "\n" + errorText;
                 for (FeatureResult fr : callResults) {
-                    for (ScenarioResult nestedSr : fr.getScenarioResults()) {
-                        if (!nestedSr.isReportDisabled()) {
-                            appendStepLogs(nestedSr.getStepResults(), sb, depth + 1, nestedCallerErrors);
-                        }
+                    for (ScenarioResult nestedSr : fr.getReportableScenarioResults()) {
+                        appendStepLogs(nestedSr.getStepResults(), sb, depth + 1, nestedCallerErrors);
                     }
                 }
             }
 
-            if (errorRedacted) {
-                sb.append("\nError:\n").append(ScenarioResult.SUPPRESSED_FAILURE_MESSAGE).append("\n\n");
-            } else if (errorShown) {
+            if (errorShown) {
                 appendStepError(sb, sr, errorText);
             }
         }
@@ -328,31 +324,6 @@ public final class JunitXmlWriter {
     /** Whether {@code message} already appears in {@code text}; an empty message counts as quoted. */
     private static boolean quotedBy(String text, String message) {
         return text != null && (message == null || message.isEmpty() || text.contains(message));
-    }
-
-    /**
-     * Whether this step's error quotes a failure that {@code @report=false} hides, from a
-     * feature it called at any depth (the call wraps the callee's message into its own error).
-     */
-    private static boolean quotesHiddenFailure(StepResult sr, String errorText) {
-        List<FeatureResult> callResults = sr.getCallResults();
-        if (callResults == null) {
-            return false;
-        }
-        for (FeatureResult fr : callResults) {
-            for (ScenarioResult nestedSr : fr.getScenarioResults()) {
-                if (nestedSr.isReportDisabled() && nestedSr.isFailed()
-                        && quotedBy(errorText, nestedSr.getFailureMessage())) {
-                    return true;
-                }
-                for (StepResult nestedStep : nestedSr.getStepResults()) {
-                    if (quotesHiddenFailure(nestedStep, errorText)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
     }
 
     private static void appendStepLine(StringBuilder sb, String line, StepResult.Status status) {

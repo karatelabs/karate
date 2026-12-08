@@ -300,7 +300,7 @@ class JunitXmlWriterTest {
     }
 
     @Test
-    void aRedactedCallerErrorDoesNotStandInForAVisibleOne() throws Exception {
+    void aCallerCombiningHiddenAndVisibleFailuresShowsOnlyTheVisibleOne() throws Exception {
         Files.writeString(tempDir.resolve("secret.feature"), """
             Feature: secret
               @report=false
@@ -332,7 +332,7 @@ class JunitXmlWriterTest {
         assertFalse(xml.contains("top-secret"), xml);
         assertTrue(xml.contains(ScenarioResult.SUPPRESSED_FAILURE_MESSAGE), xml);
         assertTrue(xml.contains("visible-reason"),
-                "the caller's error is redacted, so the visible callee's own error is written:\n" + xml);
+                "the hidden callee's part of the caller's error is redacted, the visible one's is not:\n" + xml);
     }
 
     @Test

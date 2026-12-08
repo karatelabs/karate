@@ -871,15 +871,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // so a failed callSingle still surfaces its steps in the report.
             executor.addCallResult(fr);
 
-            // Check if the feature failed
-            if (fr.isFailed()) {
-                String failureMsg = fr.getScenarioResults().stream()
-                        .filter(ScenarioResult::isFailed)
-                        .findFirst()
-                        .map(ScenarioResult::getFailureMessage)
-                        .orElse("callSingle feature failed");
-                throw new RuntimeException("callSingle failed: " + path + " - " + failureMsg);
-            }
+            StepExecutor.failIfCalledFeatureFailed(fr, "callSingle failed: " + path);
 
             if (nestedFr.getLastExecuted() != null) {
                 // Cache only the delta — the variables the called feature actually added or

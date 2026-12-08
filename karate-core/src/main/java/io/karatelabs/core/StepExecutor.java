@@ -585,12 +585,25 @@ public class StepExecutor {
         if (featureResult.isCancelled()) {
             throw new RuntimeException("called feature cancelled: " + featureResult.getDisplayName());
         }
-        if (featureResult.isFailed()) {
-            String msg = featureResult.getFailureMessage();
-            throw new RuntimeException("called feature failed: "
-                    + featureResult.getDisplayName()
-                    + (msg != null ? " - " + msg : ""));
+        failIfCalledFeatureFailed(featureResult, "called feature failed: " + featureResult.getDisplayName());
+    }
+
+    /**
+     * Throws the calling step's error when a called feature failed: {@code label - <message>}.
+     * That error reaches every report, the caller's own callers and any script that catches it,
+     * so a failure under {@code @report=false} contributes its suppressed message instead, and
+     * its full detail goes to the runtime log, as the suppressed message says.
+     */
+    static void failIfCalledFeatureFailed(FeatureResult featureResult, String label) {
+        if (!featureResult.isFailed()) {
+            return;
         }
+        String msg = featureResult.getReportableFailureMessage();
+        String raw = featureResult.getFailureMessage();
+        if (raw != null && !raw.equals(msg)) {
+            logger.error("{} (kept out of reports by @report=false) - {}", label, raw);
+        }
+        throw new RuntimeException(label + (msg != null ? " - " + msg : ""));
     }
 
     /**

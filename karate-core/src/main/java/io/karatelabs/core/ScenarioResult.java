@@ -221,6 +221,14 @@ public class ScenarioResult implements Comparable<ScenarioResult> {
     }
 
     /**
+     * {@link #getFailureMessage()} as it may be written anywhere a report reads it:
+     * {@link #SUPPRESSED_FAILURE_MESSAGE} for a failure under {@code @report=false}.
+     */
+    public String getReportableFailureMessage() {
+        return reportDisabled && isFailed() ? SUPPRESSED_FAILURE_MESSAGE : getFailureMessage();
+    }
+
+    /**
      * The feature file path (without the {@code :line} suffix) of the failed step, preferring the
      * absolute path for IDE click-to-navigate and falling back to the relative/classpath path.
      * Null when there is no failure or the failure is not tied to a parsed step (hook/synthetic).
@@ -577,7 +585,7 @@ public class ScenarioResult implements Comparable<ScenarioResult> {
             // @report=false redacts the failure message so secrets don't leak into HTML /
             // JUnit XML / JSONL artifacts (which often get uploaded to CI). Full detail
             // still hits runtime logs via SLF4J for local debugging.
-            map.put("error", reportDisabled ? SUPPRESSED_FAILURE_MESSAGE : getFailureMessage());
+            map.put("error", getReportableFailureMessage());
         }
         if (reportDisabled) {
             map.put("reportDisabled", true);

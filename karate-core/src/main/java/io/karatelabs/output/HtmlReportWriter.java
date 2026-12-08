@@ -225,8 +225,7 @@ public final class HtmlReportWriter {
     }
 
     private static boolean hasEmbeds(FeatureResult result) {
-        for (ScenarioResult sr : result.getScenarioResults()) {
-            if (sr.isReportDisabled()) continue;
+        for (ScenarioResult sr : result.getReportableScenarioResults()) {
             for (StepResult step : sr.getStepResults()) {
                 if (step.getEmbeds() != null && !step.getEmbeds().isEmpty()) {
                     return true;
@@ -324,10 +323,9 @@ public final class HtmlReportWriter {
         }
 
         Files.createDirectories(embedsDir);
-        for (ScenarioResult sr : result.getScenarioResults()) {
-            // @report=false scenarios suppress all step detail in toJson(); skip
-            // embed extraction so screenshots / attachments don't leak to disk either.
-            if (sr.isReportDisabled()) continue;
+        // @report=false scenarios suppress all step detail in toJson(); skip
+        // embed extraction so screenshots / attachments don't leak to disk either.
+        for (ScenarioResult sr : result.getReportableScenarioResults()) {
             for (StepResult step : sr.getStepResults()) {
                 if (step.hasCallResults()) {
                     for (FeatureResult fr : step.getCallResults()) {

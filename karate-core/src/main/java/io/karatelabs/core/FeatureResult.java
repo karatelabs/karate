@@ -170,6 +170,14 @@ public class FeatureResult {
     }
 
     /**
+     * The scenarios whose steps a report may show where this feature was called: those not under
+     * {@code @report=false}. For a report that inlines a called feature's steps into the caller's.
+     */
+    public List<ScenarioResult> getReportableScenarioResults() {
+        return scenarioResults.stream().filter(sr -> !sr.isReportDisabled()).toList();
+    }
+
+    /**
      * Sort scenario results by section index, example index, and line number.
      * This ensures deterministic ordering in reports regardless of parallel execution order.
      */
@@ -329,6 +337,14 @@ public class FeatureResult {
 
     public String getFailureMessage() {
         return firstFailedScenario().map(ScenarioResult::getFailureMessage).orElse(null);
+    }
+
+    /**
+     * {@link #getFailureMessage()} as it may be written anywhere a report reads it: the
+     * suppressed message when the scenario that failed is under {@code @report=false}.
+     */
+    public String getReportableFailureMessage() {
+        return firstFailedScenario().map(ScenarioResult::getReportableFailureMessage).orElse(null);
     }
 
     /**

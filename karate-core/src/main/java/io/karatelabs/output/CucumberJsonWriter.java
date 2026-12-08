@@ -278,8 +278,8 @@ public final class CucumberJsonWriter {
             header.put("result", headerResult);
             steps.add(header);
 
-            // Steps of every scenario in the called feature
-            for (ScenarioResult childScenario : fr.getScenarioResults()) {
+            // Steps of every scenario in the called feature, but for those under @report=false
+            for (ScenarioResult childScenario : fr.getReportableScenarioResults()) {
                 for (StepResult childStep : childScenario.getStepResults()) {
                     Map<String, Object> childMap = stepToMap(childStep);
                     Object originalKeyword = childMap.get("keyword");
