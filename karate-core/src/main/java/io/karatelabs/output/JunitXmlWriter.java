@@ -236,31 +236,49 @@ public final class JunitXmlWriter {
         xml.append("</testcase>\n");
     }
 
+    /** Column the dot leader pads a step line to before its status, as in the v1 report. */
+    private static final int STEP_LINE_WIDTH = 75;
+
     private static void appendStepLogs(List<StepResult> stepResults, StringBuilder sb) {
+        appendStepLogs(stepResults, sb, 0, null);
+    }
+
+    /**
+     * One line per step, {@code <step as written> ........ <status>}, the step's log under it,
+     * then the steps of any feature it called, each marked {@code >} per call level as in the
+     * Cucumber JSON. A failed step's error follows all of that, unless the error of a failed
+     * calling step already quotes it ({@code callerErrors}), so a failure that propagates up
+     * a call chain is written once, under the outermost step. A called scenario under
+     * {@code @report=false} contributes no steps.
+     */
+    private static void appendStepLogs(List<StepResult> stepResults, StringBuilder sb, int depth, String callerErrors) {
         if (stepResults == null) {
             return;
         }
+        String marker = depth == 0 ? "" : ">".repeat(depth) + " ";
         for (StepResult sr : stepResults) {
             // Synthetic step results (lifecycle hooks, @fail tag, scenario init failures)
             // have a null Step — render a "* <hookName-or-message>" placeholder rather than
             // NPE'ing and silently dropping the entire feature's XML.
             boolean syntheticLogIsDescription = false;
+            String line;
             if (sr.getStep() != null) {
-                sb.append(sr.getStep().getPrefix()).append(" ").append(sr.getStep().getText()).append("\n");
+                line = sr.getStep().getLineText();
             } else if (sr.isHook()) {
-                sb.append("* ").append(sr.getHookName()).append("\n");
+                line = "* " + sr.getHookName();
             } else if (sr.getSyntheticText() != null) {
                 // A synthetic step keeps its display text separate from its log, so unlike the
                 // fakeSuccess / fakeFailure case below the log is NOT the description — it is real
                 // content (config-time output, an HTTP exchange) and still gets emitted after this.
-                sb.append("* ").append(sr.getSyntheticText()).append("\n");
+                line = "* " + sr.getSyntheticText();
             } else if (sr.getLog() != null && !sr.getLog().isEmpty()) {
                 // fakeSuccess / fakeFailure: the log IS the description — render once, skip dup
-                sb.append("* ").append(Console.stripAnsi(sr.getLog()).trim()).append("\n");
+                line = "* " + Console.stripAnsi(sr.getLog()).trim();
                 syntheticLogIsDescription = true;
             } else {
-                sb.append("*\n");
+                line = "*";
             }
+            appendStepLine(sb, marker + line, sr.getStatus());
 
             // Include step log if present (strip ANSI escape codes — CI parsers choke on them)
             String stepLog = sr.getLog();
@@ -271,16 +289,96 @@ public final class JunitXmlWriter {
                 }
             }
 
+            // decided before the called steps are written: only text the body will show may
+            // stand in for their errors, so a redacted error never hides a visible one
+            String errorText = sr.isFailed() ? errorText(sr) : null;
+            boolean errorShown = errorText != null && !quotedBy(callerErrors, sr.getErrorMessage());
+            boolean errorRedacted = errorShown && quotesHiddenFailure(sr, errorText);
+
             // Recurse into nested call results
             List<FeatureResult> callResults = sr.getCallResults();
             if (callResults != null) {
+                String nestedCallerErrors = !errorShown || errorRedacted ? callerErrors
+                        : callerErrors == null ? errorText : callerErrors + "\n" + errorText;
                 for (FeatureResult fr : callResults) {
                     for (ScenarioResult nestedSr : fr.getScenarioResults()) {
-                        appendStepLogs(nestedSr.getStepResults(), sb);
+                        if (!nestedSr.isReportDisabled()) {
+                            appendStepLogs(nestedSr.getStepResults(), sb, depth + 1, nestedCallerErrors);
+                        }
+                    }
+                }
+            }
+
+            if (errorRedacted) {
+                sb.append("\nError:\n").append(ScenarioResult.SUPPRESSED_FAILURE_MESSAGE).append("\n\n");
+            } else if (errorShown) {
+                appendStepError(sb, sr, errorText);
+            }
+        }
+    }
+
+    /** The failed step's error as the body writes it: a {@link FailureText}'s rendering, else the stack trace. */
+    private static String errorText(StepResult sr) {
+        if (sr.getError() == null) {
+            return null;
+        }
+        return sr.isErrorTextRendered() ? sr.getErrorMessage() : getStackTrace(sr.getError());
+    }
+
+    /** Whether {@code message} already appears in {@code text}; an empty message counts as quoted. */
+    private static boolean quotedBy(String text, String message) {
+        return text != null && (message == null || message.isEmpty() || text.contains(message));
+    }
+
+    /**
+     * Whether this step's error quotes a failure that {@code @report=false} hides, from a
+     * feature it called at any depth (the call wraps the callee's message into its own error).
+     */
+    private static boolean quotesHiddenFailure(StepResult sr, String errorText) {
+        List<FeatureResult> callResults = sr.getCallResults();
+        if (callResults == null) {
+            return false;
+        }
+        for (FeatureResult fr : callResults) {
+            for (ScenarioResult nestedSr : fr.getScenarioResults()) {
+                if (nestedSr.isReportDisabled() && nestedSr.isFailed()
+                        && quotedBy(errorText, nestedSr.getFailureMessage())) {
+                    return true;
+                }
+                for (StepResult nestedStep : nestedSr.getStepResults()) {
+                    if (quotesHiddenFailure(nestedStep, errorText)) {
+                        return true;
                     }
                 }
             }
         }
+        return false;
+    }
+
+    private static void appendStepLine(StringBuilder sb, String line, StepResult.Status status) {
+        // a multi-line description (a fake step's log) keeps its own lines; the leader goes on the
+        // last, counted from its start (a lone CR would read as a line break to an XML parser)
+        int lineStart = sb.length();
+        sb.append(line.replace("\r\n", "\n").replace('\r', '\n')).append(' ');
+        int lastBreak = sb.lastIndexOf("\n");
+        int column = sb.length() - Math.max(lineStart, lastBreak + 1);
+        do {
+            sb.append('.');
+            column++;
+        } while (column < STEP_LINE_WIDTH);
+        sb.append(' ').append(status.name().toLowerCase(Locale.ROOT)).append('\n');
+    }
+
+    private static void appendStepError(StringBuilder sb, StepResult sr, String text) {
+        if (text.isEmpty()) {
+            return;
+        }
+        // a rendered failure text stands in for the error's own message and stack, as in writeFailure
+        sb.append(sr.isErrorTextRendered() ? "\nError:\n" : "\nStack Trace:\n").append(Console.stripAnsi(text));
+        if (!text.endsWith("\n")) {
+            sb.append('\n');
+        }
+        sb.append('\n');
     }
 
     private static void writeFailure(StringBuilder xml, ScenarioResult sr) {
@@ -307,12 +405,44 @@ public final class JunitXmlWriter {
         if (text == null) {
             return "";
         }
-        return text
+        return withoutXmlIllegalChars(text)
                 .replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
                 .replace("\"", "&quot;")
                 .replace("'", "&apos;");
+    }
+
+    /**
+     * Drops what XML 1.0 cannot carry even as a character reference (control characters other
+     * than tab, LF and CR; U+FFFE, U+FFFF; unpaired surrogates): a log or error holding one
+     * would otherwise make the whole feature's report unparseable.
+     */
+    private static String withoutXmlIllegalChars(String text) {
+        StringBuilder sb = null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean legal;
+            if (Character.isHighSurrogate(c)) {
+                legal = i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1));
+                if (legal) {
+                    if (sb != null) {
+                        sb.append(c).append(text.charAt(i + 1));
+                    }
+                    i++;
+                    continue;
+                }
+            } else {
+                legal = c == '\t' || c == '\n' || c == '\r'
+                        || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD);
+            }
+            if (!legal && sb == null) {
+                sb = new StringBuilder(text.length()).append(text, 0, i);
+            } else if (legal && sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? text : sb.toString();
     }
 
     private static String truncate(String text, int maxLength) {

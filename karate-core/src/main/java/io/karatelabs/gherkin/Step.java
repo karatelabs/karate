@@ -236,6 +236,31 @@ public class Step {
         this.text = text;
     }
 
+    /**
+     * The step's own line as written: prefix, keyword and text, without its docstring or table
+     * (unlike {@link #toString()}). The parser keeps the keyword apart from the text, so text
+     * alone reads {@code first = 1} for {@code * def first = 1}.
+     */
+    public String getLineText() {
+        StringBuilder sb = new StringBuilder();
+        if (prefix != null) {
+            sb.append(prefix);
+        }
+        if (keyword != null) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(keyword);
+        }
+        if (text != null) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(text);
+        }
+        return sb.toString();
+    }
+
     public String getDocString() {
         return docString;
     }

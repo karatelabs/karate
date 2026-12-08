@@ -287,7 +287,7 @@ public class ScenarioResult implements Comparable<ScenarioResult> {
      * Useful for error output so the reader can see the offending source line without
      * opening the feature file.
      *
-     * @return "<prefix> <text>", or null if no failure
+     * @return "<prefix> <keyword> <text>", or null if no failure
      */
     public String getFailedStepText() {
         StepResult failedStep = firstFailedStep();
@@ -298,16 +298,7 @@ public class ScenarioResult implements Comparable<ScenarioResult> {
         if (step == null || step.getText() == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        if (step.getPrefix() != null) {
-            sb.append(step.getPrefix()).append(' ');
-        }
-        // keyword (match/def/etc.) is stored separately from the step body
-        if (step.getKeyword() != null) {
-            sb.append(step.getKeyword()).append(' ');
-        }
-        sb.append(step.getText());
-        return sb.toString();
+        return step.getLineText();
     }
 
     /**

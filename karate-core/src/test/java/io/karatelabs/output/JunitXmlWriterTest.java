@@ -24,12 +24,14 @@
 package io.karatelabs.output;
 
 import io.karatelabs.core.Runner;
+import io.karatelabs.core.ScenarioResult;
 import io.karatelabs.core.SuiteResult;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -127,6 +129,267 @@ class JunitXmlWriterTest {
         assertTrue(xml.contains("<failure"));
         assertTrue(xml.contains("message="));
         assertTrue(xml.contains("</failure>"));
+    }
+
+    @Test
+    void eachStepIsListedAsWrittenWithItsStatusAndTheFailedStepsError() throws Exception {
+        Path feature = tempDir.resolve("keywords.feature");
+        Files.writeString(feature, """
+            Feature: step keywords
+
+              Scenario: given when then
+                Given def first = 1
+                When def second = first + 1
+                Then match second == 2
+                And match second != 3
+                But match first == 1
+                * match first == 2
+                * def never = 3
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/keywords.xml"));
+        String body = xml.substring(xml.indexOf("<failure"), xml.indexOf("</failure>"));
+        String[] lines = body.substring(body.indexOf('>') + 1).split("\n");
+        assertEquals("Given def first = 1 " + ".".repeat(75 - 20) + " passed", lines[0], xml);
+        assertTrue(lines[1].startsWith("When def second = first + 1 ..."), xml);
+        assertTrue(lines[2].startsWith("Then match second == 2 ...") && lines[2].endsWith(" passed"), xml);
+        assertTrue(lines[3].startsWith("And match second != 3 ..."), xml);
+        assertTrue(lines[4].startsWith("But match first == 1 ..."), xml);
+        assertTrue(lines[5].startsWith("* match first == 2 ...") && lines[5].endsWith(" failed"), xml);
+        assertEquals(75 + " failed".length(), lines[5].length(), "dot leader pads to column 75:\n" + xml);
+        // the error follows the failed step, then the steps it kept from running
+        int failedAt = body.indexOf("* match first == 2");
+        int traceAt = body.indexOf("Stack Trace:");
+        int skippedAt = body.indexOf("* def never = 3");
+        assertTrue(failedAt < traceAt && traceAt < skippedAt, xml);
+        assertTrue(body.substring(skippedAt).split("\n")[0].endsWith(" skipped"), xml);
+    }
+
+    @Test
+    void aCalledFeaturesFailureIsReportedOnceUnderTheCallingStep() throws Exception {
+        Files.writeString(tempDir.resolve("called.feature"), """
+            Feature: called
+              Scenario: inner
+                * def inner = 1
+                * match inner == 2
+            """);
+        Path feature = tempDir.resolve("caller.feature");
+        Files.writeString(feature, """
+            Feature: caller
+              Scenario: outer
+                * def result = call read('called.feature')
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/caller.xml"));
+        String body = xml.substring(xml.indexOf("<failure"), xml.indexOf("</failure>"));
+        int callAt = body.indexOf(">* def result = call read("); // the body's first line, unmarked
+        int innerAt = body.indexOf("\n&gt; * match inner == 2 ");
+        int traceAt = body.indexOf("Stack Trace:");
+        assertTrue(callAt >= 0 && callAt < innerAt && innerAt < traceAt, xml);
+        assertTrue(body.substring(innerAt + 1).split("\n")[0].endsWith(" failed"), xml);
+        assertTrue(body.substring(traceAt).contains("expected: 2"), "the reason is in the body:\n" + xml);
+        assertEquals(traceAt, body.lastIndexOf("Stack Trace:"), "one error block, not one per call level:\n" + xml);
+    }
+
+    @Test
+    void aCaughtCallsFailureIsReportedUnderTheCalledStep() throws Exception {
+        Files.writeString(tempDir.resolve("called.feature"), """
+            Feature: called
+              Scenario: inner
+                * match 1 == 2
+            """);
+        Path feature = tempDir.resolve("catcher.feature");
+        Files.writeString(feature, """
+            Feature: catcher
+              Scenario: outer
+                * eval try { karate.call('called.feature') } catch (e) { karate.log('caught') }
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        SuiteResult result = Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+        assertTrue(result.isPassed());
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/catcher.xml"));
+        String body = xml.substring(xml.indexOf("<system-out>"), xml.indexOf("</system-out>"));
+        assertTrue(body.contains("&gt; * match 1 == 2 "), xml);
+        assertTrue(body.indexOf("&gt; * match 1 == 2 ") < body.indexOf("Stack Trace:"),
+                "the calling step passed, so the called step's own error is the only account of it:\n" + xml);
+    }
+
+    @Test
+    void aReportDisabledCalleesFailureStaysOutOfTheCallersBody() throws Exception {
+        Files.writeString(tempDir.resolve("secret.feature"), """
+            Feature: secret
+              @report=false
+              Scenario: hidden
+                * def token = 'top-' + 'secret'
+                * match token == 'other'
+            """);
+        Path feature = tempDir.resolve("expectsfail.feature");
+        Files.writeString(feature, """
+            Feature: expects fail
+              @fail
+              Scenario: outer
+                * def result = call read('secret.feature')
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/expectsfail.xml"));
+        assertTrue(xml.contains("* def result = call read("), xml);
+        assertFalse(xml.contains("top-secret"), xml);
+        assertFalse(xml.contains("def token"), "the hidden scenario contributes no steps:\n" + xml);
+        assertTrue(xml.contains(ScenarioResult.SUPPRESSED_FAILURE_MESSAGE), xml);
+    }
+
+    @Test
+    void aStepsOwnErrorIsKeptAfterItCatchesAHiddenFailure() throws Exception {
+        Files.writeString(tempDir.resolve("secret.feature"), """
+            Feature: secret
+              @report=false
+              Scenario: hidden
+                * match 'top-' + 'secret' == 'other'
+            """);
+        Path feature = tempDir.resolve("catchesthenfails.feature");
+        Files.writeString(feature, """
+            Feature: catches then fails
+              Scenario: outer
+                * eval try { karate.call('secret.feature') } catch (e) { } throw 'visible-' + 'reason'
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/catchesthenfails.xml"));
+        String body = xml.substring(xml.indexOf("<failure"), xml.indexOf("</failure>"));
+        assertFalse(xml.contains("top-secret"), xml);
+        assertTrue(body.substring(body.indexOf('>')).contains("visible-reason"),
+                "the step's own error is not the hidden one, so it is not redacted:\n" + xml);
+    }
+
+    @Test
+    void aRedactedCallerErrorDoesNotStandInForAVisibleOne() throws Exception {
+        Files.writeString(tempDir.resolve("secret.feature"), """
+            Feature: secret
+              @report=false
+              Scenario: hidden
+                * match 'top-' + 'secret' == 'other'
+            """);
+        Files.writeString(tempDir.resolve("visible.feature"), """
+            Feature: visible
+              Scenario: shown
+                * match 'visible' == 'visible-' + 'reason'
+            """);
+        Path feature = tempDir.resolve("combines.feature");
+        Files.writeString(feature, """
+            Feature: combines
+              @fail
+              Scenario: outer
+                * eval var m = ''; try { karate.call('secret.feature') } catch (e) { m += e } try { karate.call('visible.feature') } catch (e) { m += e } throw m
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/combines.xml"));
+        assertFalse(xml.contains("top-secret"), xml);
+        assertTrue(xml.contains(ScenarioResult.SUPPRESSED_FAILURE_MESSAGE), xml);
+        assertTrue(xml.contains("visible-reason"),
+                "the caller's error is redacted, so the visible callee's own error is written:\n" + xml);
+    }
+
+    @Test
+    void aSoftFailureTheCallersErrorDoesNotQuoteIsKept() throws Exception {
+        Files.writeString(tempDir.resolve("soft.feature"), """
+            Feature: soft
+              Scenario: two soft failures
+                * configure continueOnStepFailure = true
+                * match 'first' == 'first-' + 'reason'
+                * match 'second' == 'second-' + 'reason'
+            """);
+        Path feature = tempDir.resolve("softcaller.feature");
+        Files.writeString(feature, """
+            Feature: soft caller
+              Scenario: outer
+                * def result = call read('soft.feature')
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        String xml = Files.readString(reportDir.resolve("junit-xml/softcaller.xml"));
+        String body = xml.substring(xml.indexOf("<failure"), xml.indexOf("</failure>"));
+        body = body.substring(body.indexOf('>'));
+        assertTrue(body.contains("second-reason"), "the second failure has an account of its own:\n" + xml);
+        assertEquals(body.indexOf("first-reason"), body.lastIndexOf("first-reason"),
+                "the first, which the caller's error quotes, is written once:\n" + xml);
+    }
+
+    @Test
+    void charactersXmlCannotCarryAreDropped() throws Exception {
+        Path feature = tempDir.resolve("control.feature");
+        Files.writeString(feature, """
+            Feature: control characters
+              Scenario: vertical tab
+                * def vt = String.fromCharCode(11)
+                * karate.log('before' + vt + 'after')
+                * match 'x' + vt == 'y'
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        Path xmlPath = reportDir.resolve("junit-xml/control.xml");
+        assertDoesNotThrow(() -> DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xmlPath.toFile()),
+                Files.readString(xmlPath));
+        assertTrue(Files.readString(xmlPath).contains("beforeafter"));
     }
 
     @Test
