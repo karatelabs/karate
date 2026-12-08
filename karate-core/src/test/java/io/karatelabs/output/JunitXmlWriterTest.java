@@ -368,6 +368,39 @@ class JunitXmlWriterTest {
     }
 
     @Test
+    void theOutputMaskSeesAValueWholeBeforeCharactersXmlCannotCarryAreDropped() throws Exception {
+        // the mask matches a value as the format escapes it; dropping its control character
+        // first would leave a form the mask does not know, and the value in the file
+        String secret = "Kx7" + (char) 1 + "Zv9";
+        Path feature = tempDir.resolve("masked.feature");
+        Files.writeString(feature, """
+            Feature: masked
+              Scenario: a value with a control character
+                * def pw = 'Kx7' + String.fromCharCode(1) + 'Zv9'
+                * print 'sent', pw
+                * match pw == 'not it'
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+        Runner.builder()
+                .path(feature.toString())
+                .workingDir(tempDir)
+                .outputDir(reportDir)
+                .outputMask(s -> s.replace(secret, "MASKED"))
+                .outputJunitXml(true)
+                .outputConsoleSummary(false)
+                .parallel(1);
+
+        Path xmlPath = reportDir.resolve("junit-xml/masked.xml");
+        String xml = Files.readString(xmlPath);
+        assertFalse(xml.contains("Kx7Zv9"), xml);
+        assertFalse(xml.contains(secret), xml);
+        assertTrue(xml.contains("actual: &apos;MASKED&apos;"), "the failure's value:\n" + xml);
+        assertTrue(xml.contains("sent MASKED"), "the step log's value:\n" + xml);
+        assertDoesNotThrow(() -> DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xmlPath.toFile()), xml);
+    }
+
+    @Test
     void charactersXmlCannotCarryAreDropped() throws Exception {
         Path feature = tempDir.resolve("control.feature");
         Files.writeString(feature, """

@@ -90,13 +90,18 @@ public final class JunitXmlWriter {
         return result.getFeature().getResource().getPackageQualifiedName() + ".xml";
     }
 
-    /** Write pre-serialized content. Safe after the source result has been released. */
+    /**
+     * Write pre-serialized content, after any output mask has seen it. Safe after the source
+     * result has been released. Characters XML 1.0 cannot carry are dropped here, at the write,
+     * not while serializing: a mask matches a value as the format escapes it, control
+     * characters included, and must see it whole.
+     */
     public static void writeSerialized(String fileName, String content, Path outputDir) {
         try {
             if (!Files.exists(outputDir)) {
                 Files.createDirectories(outputDir);
             }
-            Files.writeString(outputDir.resolve(fileName), content);
+            Files.writeString(outputDir.resolve(fileName), withoutXmlIllegalChars(content));
         } catch (Exception e) {
             logger.warn("Failed to write xml for {}: {}", fileName, e.getMessage());
         }
@@ -111,7 +116,7 @@ public final class JunitXmlWriter {
             String fileName = result.getFeature().getResource().getPackageQualifiedName() + ".xml";
             Path xmlPath = outputDir.resolve(fileName);
             String xml = featureToXml(result);
-            Files.writeString(xmlPath, xml);
+            Files.writeString(xmlPath, withoutXmlIllegalChars(xml));
             logger.debug("JUnit XML written: {}", xmlPath);
         } catch (Exception e) {
             logger.warn("Failed to write JUnit XML for {}: {}", result.getDisplayName(), e.getMessage());
@@ -376,7 +381,7 @@ public final class JunitXmlWriter {
         if (text == null) {
             return "";
         }
-        return withoutXmlIllegalChars(text)
+        return text
                 .replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
