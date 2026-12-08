@@ -49,6 +49,8 @@ import java.io.InputStream;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.*;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
 public class Xml {
 
@@ -333,21 +335,39 @@ public class Xml {
     }
 
     public static Document fromObject(String name, Object o) {
+        return fromObject(name, o, false);
+    }
+
+    /**
+     * {@link #fromObject(String, Object)} where a map is the pair of an element with attributes
+     * exactly when {@link #isWrapper} says so, so a child named {@code _} beside others is a
+     * child and not the text: what {@link #toObject} or {@link #toExpandedObject} built of XML,
+     * or what is written to be matched against it.
+     */
+    public static Document fromXmlObject(String name, Object o) {
+        return fromObject(name, o, true);
+    }
+
+    private static Document fromObject(String name, Object o, boolean ofXml) {
         Document doc = newDocument();
-        List<Element> list = fromObject(doc, name, o);
+        List<Element> list = fromObject(doc, name, o, ofXml);
         Element root = list.getFirst();
         doc.appendChild(root);
         return doc;
     }
 
-    @SuppressWarnings("unchecked")
     public static List<Element> fromObject(Document doc, String name, Object o) {
+        return fromObject(doc, name, o, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Element> fromObject(Document doc, String name, Object o, boolean ofXml) {
         if (o instanceof Map) {
             Map<String, Object> map = (Map<String, Object>) o;
             Map<String, Object> attribs = (Map<String, Object>) map.get("@");
             Object value = map.get("_");
-            if (value != null || attribs != null) {
-                List<Element> elements = fromObject(doc, name, value);
+            if (ofXml ? isWrapper(map) : value != null || attribs != null) {
+                List<Element> elements = fromObject(doc, name, value, ofXml);
                 addAttributes(elements.getFirst(), attribs);
                 return elements;
             } else {
@@ -355,7 +375,7 @@ public class Xml {
                 for (Map.Entry<String, Object> entry : map.entrySet()) {
                     String childName = entry.getKey();
                     Object childValue = entry.getValue();
-                    List<Element> childNodes = fromObject(doc, childName, childValue);
+                    List<Element> childNodes = fromObject(doc, childName, childValue, ofXml);
                     for (Element e : childNodes) {
                         element.appendChild(e);
                     }
@@ -366,7 +386,7 @@ public class Xml {
             List<Object> list = (List<Object>) o;
             List<Element> elements = new ArrayList<>(list.size());
             for (Object child : list) {
-                List<Element> childNodes = fromObject(doc, name, child);
+                List<Element> childNodes = fromObject(doc, name, child, ofXml);
                 elements.addAll(childNodes);
             }
             return elements;
@@ -414,13 +434,507 @@ public class Xml {
         return element;
     }
 
+    /**
+     * Whether {@code o} is the pair an element with attributes is read as: its value under
+     * {@code "_"} beside its attributes under {@code "@"}. A map read out of XML says so itself.
+     * Any other map is one written by hand, a pair when it has no key but those two: either may
+     * be left out, and beside any other name {@code "_"} is a child called that.
+     */
+    public static boolean isWrapper(Object o) {
+        if (o instanceof ElementMap map) {
+            return map.isWrapper();
+        }
+        return o instanceof Map<?, ?> map && !map.isEmpty()
+                && map.size() == (map.containsKey("_") ? 1 : 0) + (map.containsKey("@") ? 1 : 0);
+    }
+
+    /** True for the pair {@link #toObject} built of an element, while its {@code xsi:nil} attribute is {@code true} or {@code 1}. */
+    public static boolean isNilPair(Object o) {
+        return o instanceof ElementMap map && map.isNil();
+    }
+
+    /**
+     * The value in {@code map} for a name that is not a key of it: that of its {@link #localKey},
+     * and for the pair of an element with attributes, the child of that name. {@code notFound}
+     * when there is none.
+     */
+    public static Object find(ElementMap map, String name, Object notFound) {
+        return map.find(name, notFound);
+    }
+
+    /** A copy of {@code map} that is the same kind of map, each key that {@code names} has changed to its value there. */
+    public static ElementMap renamed(ElementMap map, Map<String, String> names) {
+        return map.renamed(names);
+    }
+
+    /**
+     * The maps {@link #toObject} and {@link #toExpandedObject} build. One holds, compares and
+     * serializes as any map, keyed by node name, and has no public member a map has not: what
+     * it knows of the XML is asked through {@link Xml} ({@link Xml#isWrapper}, {@link Xml#find}),
+     * so nothing of it shows as a property to a script that holds one. It keeps no node. Of the
+     * XML it was read from it knows the namespace each of its names was in, for as long as the
+     * entry of that name lasts: the value may be replaced, and a name that is removed and put
+     * again is one the XML never had. All else it says is read off what it holds when asked.
+     */
+    public static final class ElementMap extends LinkedHashMap<String, Object> {
+
+        private static final int PAIR = 1; // the _ and @ of an element with attributes
+        private static final int NAMES = 4; // keyed by names as the XML writes them
+        private static final int ATTRIBUTES = 8; // the attributes of an element
+        private static final int AWARE = 16; // read from XML that is namespace-aware
+
+        private final int kind;
+        // a name, then its namespace URI or a list of one for each element of that name where they
+        // differ, for each name the XML gave a namespace. An array, as every read of XML builds
+        // these and few ask a name of them, and then name by name in this order
+        private Object[] uris;
+        private int urisLength;
+        private int urisAt; // where the last name asked for was found
+        private List<String> order; // the name of each child in document order, kept where two names share a local name
+
+        private ElementMap(int kind) {
+            this.kind = kind;
+        }
+
+        private boolean is(int flag) {
+            return (kind & flag) != 0;
+        }
+
+        /** True for the {@code _} and {@code @} pair of an element that has attributes, while it is still that pair. */
+        private boolean isWrapper() {
+            return is(PAIR) && size() == 2 && containsKey("_") && containsKey("@");
+        }
+
+        /** True for the pair of an element whose {@code xsi:nil} is {@code true} or {@code 1} as its attributes are now. */
+        private boolean isNil() {
+            return isWrapper() && get("@") instanceof ElementMap attributes && attributes.saysNil();
+        }
+
+        // of attributes: one the XML had in the XML Schema instance namespace is nil, and true now
+        private boolean saysNil() {
+            if (uris != null) {
+                for (Map.Entry<String, Object> attribute : entrySet()) {
+                    Object value = attribute.getValue();
+                    String name = attribute.getKey();
+                    if (("true".equals(value) || "1".equals(value)) && name != null && (name.endsWith(":nil") || name.endsWith("}nil"))
+                            && XSI_NS.equals(uriOf(name))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // An entry comes to be by these and by nothing else, the views of a map adding nothing. What
+        // is known of a name is of the entry the XML gave it: it is forgotten where the name is about
+        // to be added, so an entry that was removed and one of its name added later share nothing.
+
+        @Override
+        public Object put(String key, Object value) {
+            adding(key);
+            return super.put(key, value);
+        }
+
+        @Override
+        public void putAll(Map<? extends String, ?> entries) {
+            if (uris != null || order != null) {
+                entries.keySet().forEach(this::adding);
+            }
+            super.putAll(entries);
+        }
+
+        @Override
+        public Object putIfAbsent(String key, Object value) {
+            adding(key);
+            return super.putIfAbsent(key, value);
+        }
+
+        @Override
+        public Object computeIfAbsent(String key, Function<? super String, ?> mapping) {
+            adding(key);
+            return super.computeIfAbsent(key, mapping);
+        }
+
+        @Override
+        public Object compute(String key, BiFunction<? super String, ? super Object, ?> remapping) {
+            adding(key);
+            return super.compute(key, remapping);
+        }
+
+        @Override
+        public Object merge(String key, Object value, BiFunction<? super Object, ? super Object, ?> remapping) {
+            adding(key);
+            return super.merge(key, value, remapping);
+        }
+
+        @Override
+        public Object putFirst(String key, Object value) {
+            adding(key);
+            order = null; // an entry that is moved is no longer where the document had its element
+            return super.putFirst(key, value);
+        }
+
+        @Override
+        public Object putLast(String key, Object value) {
+            adding(key);
+            order = null;
+            return super.putLast(key, value);
+        }
+
+        @Override
+        public Object clone() {
+            ElementMap copy = (ElementMap) super.clone();
+            if (uris != null) {
+                copy.uris = uris.clone();
+            }
+            if (order != null) {
+                copy.order = new ArrayList<>(order);
+            }
+            return copy;
+        }
+
+        private void adding(String key) {
+            if ((uris != null || order != null) && key != null && !containsKey(key)) { // nothing is known of a null key
+                int at = uriIndex(key);
+                if (at != -1) {
+                    System.arraycopy(uris, at + 2, uris, at, urisLength - at - 2);
+                    urisLength -= 2;
+                    uris[urisLength] = null;
+                    uris[urisLength + 1] = null;
+                }
+                if (order != null) {
+                    order.removeIf(key::equals);
+                }
+            }
+        }
+
+        // of attributes that know no namespaces: the one of that name is the xsi:nil of their element
+        private void nilIs(String name) {
+            if (name != null && containsKey(name)) {
+                setUri(-1, name, XSI_NS);
+            }
+        }
+
+        // puts what the XML has, of which nothing was known before
+        private void add(String name, Object value) {
+            super.put(name, value);
+        }
+
+        /** A copy that is the same kind of map, each key that {@code names} has changed to its value there. */
+        private ElementMap renamed(Map<String, String> names) {
+            ElementMap copy = new ElementMap(kind);
+            forEach((key, value) -> copy.add(key == null ? null : names.getOrDefault(key, key), value));
+            for (int i = 0; i < urisLength; i += 2) {
+                if (containsKey(uris[i])) {
+                    copy.setUri(-1, names.getOrDefault((String) uris[i], (String) uris[i]), uris[i + 1]);
+                }
+            }
+            if (order != null) {
+                copy.order = new ArrayList<>(order.size());
+                order.forEach(key -> copy.order.add(names.getOrDefault(key, key)));
+            }
+            return copy;
+        }
+
+        // what the XML says of the element or attribute a name was just put for: its namespace, and
+        // where it stands among siblings once two names differ only in their prefix
+        private void named(String name, String uri, boolean repeated) {
+            if (order != null) {
+                order.add(name);
+            }
+            if (!repeated) {
+                if (uri != null) {
+                    setUri(-1, name, uri);
+                }
+                return;
+            }
+            int at = uriIndex(name);
+            Object known = at == -1 ? null : uris[at + 1];
+            if (known instanceof List<?>) {
+                each(known).add(uri);
+            } else if (!Objects.equals(known, uri)) {
+                int before = ((List<?>) get(name)).size() - 1;
+                List<String> each = new ArrayList<>(before + 1);
+                for (int i = 0; i < before; i++) {
+                    each.add((String) known);
+                }
+                each.add(uri);
+                setUri(at, name, each);
+            }
+        }
+
+        // where a name is among those with a namespace, -1 when it is not
+        private int uriIndex(String name) {
+            for (int i = urisAt, tried = 0; name != null && tried < urisLength; tried += 2, i += 2) {
+                if (i >= urisLength) {
+                    i = 0;
+                }
+                if (name.equals(uris[i])) {
+                    urisAt = i;
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void setUri(int at, String name, Object uri) {
+            if (at == -1) {
+                if (uris == null) {
+                    uris = new Object[8];
+                } else if (urisLength == uris.length) {
+                    uris = Arrays.copyOf(uris, urisLength * 2);
+                }
+                at = urisLength;
+                urisLength += 2;
+                uris[at] = name;
+            }
+            uris[at + 1] = uri;
+        }
+
+        // null where the XML gave the name no namespace or the name is not its
+        private Object uriOf(String name) {
+            int at = uriIndex(name);
+            return at == -1 ? null : uris[at + 1];
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<String> each(Object uris) {
+            return (List<String>) uris;
+        }
+
+        // starts keeping the order of children if the name just put shares its local name with another
+        private void orderIfShared(String name) {
+            int local = name.lastIndexOf(':') + 1;
+            int length = name.length() - local;
+            for (String other : keySet()) {
+                int from = other.lastIndexOf(':') + 1;
+                if (other.length() - from == length && other.regionMatches(from, name, local, length) && !other.equals(name)) {
+                    order = new ArrayList<>();
+                    forEach((key, value) -> {
+                        for (int i = occurrences(value); i > 0; i--) {
+                            order.add(key);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+
+        private static int occurrences(Object value) {
+            return value instanceof List<?> list ? list.size() : 1;
+        }
+
+        /** The namespace URI the XML gave the {@code at}-th element or the attribute of that name, null when it gave none or the name is not its. */
+        private String uri(String name, int at) {
+            Object known = uriOf(name);
+            if (known instanceof List<?> each) {
+                return each.size() == occurrences(get(name)) ? (String) each.get(at) : null;
+            }
+            return (String) known;
+        }
+
+        /**
+         * Each child element, the name, its place among those of that name and the value: those
+         * the XML had in document order, where that is known and each still has as many values
+         * as it had elements, then those added since; else name by name.
+         */
+        private void eachChild(ChildVisitor visitor) {
+            if (order != null) {
+                Map<String, Integer> seen = new HashMap<>();
+                order.forEach(name -> seen.merge(name, 1, Integer::sum));
+                boolean holds = true;
+                for (Map.Entry<String, Object> entry : entrySet()) {
+                    Integer had = seen.get(entry.getKey());
+                    holds = holds && (had == null || had == occurrences(entry.getValue()));
+                }
+                if (holds) {
+                    Map<String, Integer> visited = new HashMap<>();
+                    for (String name : order) {
+                        if (containsKey(name)) {
+                            int at = visited.merge(name, 1, Integer::sum) - 1;
+                            visitor.visit(name, at, get(name) instanceof List<?> list ? list.get(at) : get(name));
+                        }
+                    }
+                    forEach((name, value) -> {
+                        if (!seen.containsKey(name)) {
+                            visitEach(name, value, visitor);
+                        }
+                    });
+                    return;
+                }
+            }
+            forEach((name, value) -> visitEach(name, value, visitor));
+        }
+
+        private static void visitEach(String name, Object value, ChildVisitor visitor) {
+            if (value instanceof List<?> list) {
+                for (int i = 0; i < list.size(); i++) {
+                    visitor.visit(name, i, list.get(i));
+                }
+            } else {
+                visitor.visit(name, 0, value);
+            }
+        }
+
+        /**
+         * The value for a name that is not a key: that of its {@link Xml#localKey}, and for the
+         * pair of an element with attributes, the child of that name. It is read off the keys
+         * as they are at the call: the map keeps nothing derived from them.
+         */
+        private Object find(String name, Object notFound) {
+            if (isWrapper()) {
+                if (get("_") instanceof ElementMap children) {
+                    return children.containsKey(name) ? children.get(name) : children.find(name, notFound);
+                }
+                return notFound;
+            }
+            String key = localKey(keySet(), name);
+            return key == null ? notFound : get(key);
+        }
+
+    }
+
+    private interface ChildVisitor {
+        void visit(String name, int at, Object value);
+    }
+
+    /**
+     * One step of a path into what {@link #toObject} built: a name read off an element's map,
+     * its key or else what {@link ElementMap#find} finds, or an index into the list repeated
+     * elements make. {@code notFound} when {@code at} has no such step.
+     */
+    public static Object step(Object at, Object key, Object notFound) {
+        if (at instanceof ElementMap map) {
+            if (key instanceof String name) {
+                return map.containsKey(name) ? map.get(name) : map.find(name, notFound);
+            }
+        } else if (at instanceof List<?> list) {
+            int index = index(key);
+            if (index >= 0 && index < list.size()) {
+                return list.get(index);
+            }
+        }
+        return notFound;
+    }
+
+    /**
+     * {@code key} as the index of a list, by the rule JavaScript has for an array's: a whole
+     * number that is not negative, or the string that number is written as ({@code "0"},
+     * {@code "12"}; not {@code "01"}, which is a name). -1 for any other key.
+     */
+    public static int index(Object key) {
+        if (key instanceof Number n) {
+            int index = n.intValue();
+            return index >= 0 && n.doubleValue() == index ? index : -1;
+        }
+        if (!(key instanceof String s) || s.isEmpty() || s.length() > 10 || s.length() > 1 && s.charAt(0) == '0') {
+            return -1;
+        }
+        long index = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            index = index * 10 + (c - '0');
+        }
+        return index > Integer.MAX_VALUE ? -1 : (int) index;
+    }
+
+    /**
+     * The one of {@code names} that is {@code local} behind a prefix; null when none is, or
+     * several are, since a local name shared across namespaces names no one element. An xmlns
+     * declaration is no such name.
+     */
+    public static String localKey(Collection<String> names, String local) {
+        String found = null;
+        for (String name : names) {
+            int colon = name == null ? -1 : name.length() - local.length() - 1;
+            if (colon > 0 && name.indexOf(':') == colon && name.endsWith(local) && !name.startsWith("xmlns:")) {
+                if (found != null) {
+                    return null;
+                }
+                found = name;
+            }
+        }
+        return found;
+    }
+
+    /** {@link #localKey} for every local name among {@code names} at once: one a few share maps to null. */
+    public static Map<String, String> localKeys(Collection<String> names) {
+        Map<String, String> locals = new HashMap<>();
+        for (String name : names) {
+            int colon = name == null ? -1 : name.indexOf(':');
+            if (colon > 0 && !name.startsWith("xmlns:")) {
+                String local = name.substring(colon + 1);
+                locals.put(local, locals.containsKey(local) ? null : name);
+            }
+        }
+        return locals;
+    }
+
+    /**
+     * True when the element carries {@code xsi:nil} of {@code true} or {@code 1}, whether or not
+     * its document is namespace-aware and whatever prefix is bound to the XSI namespace.
+     */
+    public static boolean isNil(Node node) {
+        return nilAttribute(node) != null;
+    }
+
+    // the attribute that says so
+    private static Node nilAttribute(Node node) {
+        NamedNodeMap attribs = node.getAttributes();
+        for (int i = 0; attribs != null && i < attribs.getLength(); i++) {
+            Node attr = attribs.item(i);
+            String value = attr.getNodeValue();
+            if (!"true".equals(value) && !"1".equals(value)) {
+                continue;
+            }
+            if (attr.getLocalName() != null) {
+                if ("nil".equals(attr.getLocalName()) && XSI_NS.equals(attr.getNamespaceURI())) {
+                    return attr;
+                }
+            } else {
+                String name = attr.getNodeName();
+                if (name.endsWith(":nil") && XSI_NS.equals(declaredUri(node, "xmlns:" + name.substring(0, name.length() - 4)))) {
+                    return attr;
+                }
+            }
+        }
+        return null;
+    }
+
+    // the value of the nearest xmlns declaration of that name in scope, null when there is none
+    private static String declaredUri(Node element, String declaration) {
+        for (Node node = element; node != null && node.getNodeType() == Node.ELEMENT_NODE; node = node.getParentNode()) {
+            Attr attr = ((Element) node).getAttributeNode(declaration);
+            if (attr != null) {
+                return attr.getValue().isEmpty() ? null : attr.getValue();
+            }
+        }
+        return null;
+    }
+
     public static Object toObject(Node node) {
         return toObject(node, false);
     }
 
     public static Object toObject(Node node, boolean removeNamespace) {
+        if (removeNamespace) {
+            return toObject(node, 0, null);
+        }
+        if (isNamespaceAware(node)) {
+            return toObject(node, ElementMap.NAMES | ElementMap.AWARE, null);
+        }
+        return toObject(node, ElementMap.NAMES, node.getNodeType() == Node.ELEMENT_NODE ? declared(node, declaredAbove(node)) : Declared.NONE);
+    }
+
+    // names is 0 where prefixes are removed, as nothing is known of a name then. scope is the prefixes
+    // declared for the node, by which a name is resolved when its XML is not namespace-aware
+    private static Object toObject(Node node, int names, Declared scope) {
+        boolean removeNamespace = names == 0;
         if (node.getNodeType() == Node.DOCUMENT_NODE) {
-            Map<String, Object> map = new LinkedHashMap<>(1);
+            ElementMap map = new ElementMap(names);
             node = node.getFirstChild();
             if (node == null) {
                 return map;
@@ -430,17 +944,25 @@ public class Xml {
             }
             String name = removeNamespace
                     ? node.getNodeName().replaceFirst("(^.*:)", "") : node.getNodeName();
-            map.put(name, toObject(node, removeNamespace));
+            Declared own = scope == null ? null : declared(node, scope);
+            map.add(name, toObject(node, names, own));
+            if (!removeNamespace) {
+                map.named(name, namespaceOf(node, name, false, own), false);
+            }
             return map;
         }
-        Object value = getElementAsObject(node, removeNamespace);
+        Object value = getElementAsObject(node, names, scope);
         if (node.hasAttributes()) {
-            Map<String, Object> attribs = getAttributes(node);
+            ElementMap attribs = getAttributes(node, names, scope);
             if (removeNamespace) {
                 attribs.keySet().removeIf(key -> "xmlns".equals(key) || key.startsWith("xmlns:"));
             }
             if (!attribs.isEmpty()) {
-                Map<String, Object> wrapper = new LinkedHashMap<>(2);
+                if (removeNamespace) {
+                    Node nil = nilAttribute(node);
+                    attribs.nilIs(nil == null ? null : nil.getNodeName());
+                }
+                Map<String, Object> wrapper = new ElementMap(names | ElementMap.PAIR);
                 wrapper.put("_", value);
                 wrapper.put("@", attribs);
                 return wrapper;
@@ -453,6 +975,70 @@ public class Xml {
         }
     }
 
+    // a prefix an xmlns declaration binds for an element whose XML is not namespace-aware, the
+    // empty prefix for the default namespace, and those in scope outside it
+    private record Declared(String prefix, String uri, Declared outer) {
+
+        static final Declared NONE = new Declared(null, null, null);
+
+    }
+
+    private static final String UNDECLARED = ""; // for the namespace of a name whose prefix the XML never declared
+
+    private static boolean isDeclaration(String attributeName) {
+        return attributeName.startsWith("xmlns") && (attributeName.length() == 5 || attributeName.charAt(5) == ':');
+    }
+
+    // scope, with what the element itself declares
+    private static Declared declared(Node element, Declared scope) {
+        if (!element.hasAttributes()) {
+            return scope;
+        }
+        NamedNodeMap attribs = element.getAttributes();
+        for (int i = 0; i < attribs.getLength(); i++) {
+            String name = attribs.item(i).getNodeName();
+            if (isDeclaration(name)) {
+                scope = new Declared(name.length() == 5 ? "" : name.substring(6), attribs.item(i).getNodeValue(), scope);
+            }
+        }
+        return scope;
+    }
+
+    private static Declared declaredAbove(Node element) {
+        Deque<Node> ancestors = new ArrayDeque<>();
+        for (Node node = element.getParentNode(); node != null && node.getNodeType() == Node.ELEMENT_NODE; node = node.getParentNode()) {
+            ancestors.push(node);
+        }
+        Declared scope = Declared.NONE;
+        for (Node ancestor : ancestors) {
+            scope = declared(ancestor, scope);
+        }
+        return scope;
+    }
+
+    // the namespace of an element or attribute of that name: the DOM's, or by the prefixes in scope where the DOM has none to give
+    private static String namespaceOf(Node node, String name, boolean attribute, Declared scope) {
+        if (scope == null) {
+            return node.getNamespaceURI();
+        }
+        int colon = name.indexOf(':');
+        if (attribute) {
+            if (colon == -1) {
+                return "xmlns".equals(name) ? XMLConstants.XMLNS_ATTRIBUTE_NS_URI : null; // the default namespace is not that of an attribute
+            }
+            if (colon == 5 && name.startsWith("xmlns")) {
+                return XMLConstants.XMLNS_ATTRIBUTE_NS_URI;
+            }
+        }
+        int length = Math.max(colon, 0);
+        for (Declared declared = scope; declared != Declared.NONE; declared = declared.outer) {
+            if (declared.prefix.length() == length && name.startsWith(declared.prefix)) {
+                return declared.uri.isEmpty() ? null : declared.uri;
+            }
+        }
+        return colon == 3 && name.startsWith("xml") ? XMLConstants.XML_NS_URI : colon == -1 ? null : UNDECLARED;
+    }
+
     /**
      * The {@link #toObject(Node)} shape keyed by expanded name: {@code {uri}local} for a name in a
      * namespace, the bare local name otherwise, so prefixes and the placement of xmlns declarations
@@ -462,7 +1048,7 @@ public class Xml {
      */
     public static Object toExpandedObject(Node node) {
         if (node.getNodeType() == Node.DOCUMENT_NODE) {
-            Map<String, Object> map = new LinkedHashMap<>(1);
+            Map<String, Object> map = new ElementMap(0);
             node = node.getFirstChild();
             if (node == null) {
                 return map;
@@ -480,7 +1066,7 @@ public class Xml {
         } else {
             value = childrenAsObject(node, Xml::expandedName, Xml::toExpandedObject);
         }
-        Map<String, Object> attribs = new LinkedHashMap<>();
+        ElementMap attribs = new ElementMap(0);
         NamedNodeMap nodeAttribs = node.getAttributes();
         for (int i = 0; nodeAttribs != null && i < nodeAttribs.getLength(); i++) {
             Node attr = nodeAttribs.item(i);
@@ -492,10 +1078,135 @@ public class Xml {
         if (attribs.isEmpty()) {
             return value;
         }
-        Map<String, Object> wrapper = new LinkedHashMap<>(2);
+        Node nil = nilAttribute(node);
+        attribs.nilIs(nil == null ? null : expandedName(nil));
+        Map<String, Object> wrapper = new ElementMap(ElementMap.PAIR);
         wrapper.put("_", value);
         wrapper.put("@", attribs);
         return wrapper;
+    }
+
+    /**
+     * True for a map {@link #toObject(Node)} built of a document or of an element (its children,
+     * or its pair): one that names what the XML names, as the XML writes it.
+     */
+    public static boolean isElement(Object o) {
+        return o instanceof ElementMap map && map.is(ElementMap.NAMES) && !map.is(ElementMap.ATTRIBUTES);
+    }
+
+    /** True for a map {@link #toObject(Node)} built of XML that is namespace-aware. */
+    public static boolean isOfNamespaceAware(Object o) {
+        return o instanceof ElementMap map && map.is(ElementMap.AWARE);
+    }
+
+    /**
+     * What a map {@link #toObject(Node)} built holds now, keyed as {@link #toExpandedObject}
+     * keys the XML it was read from: each name by the namespace it was in then, resolved from the
+     * declarations in scope where the XML was not namespace-aware, and the declarations left out.
+     * A name the map has gained since keeps its spelling. Null when the XML wrote a prefix it never
+     * declared, so there is no such reading.
+     */
+    public static Object expandedOf(Object o) {
+        boolean[] undeclared = new boolean[1];
+        Object expanded = rekeyed(o, true, undeclared);
+        return undeclared[0] ? null : expanded;
+    }
+
+    /**
+     * What a map {@link #toObject(Node)} built holds now, keyed as {@code toObject(node, true)}
+     * keys the XML it was read from: element names without their prefixes, the declarations left out.
+     */
+    public static Object localOf(Object o) {
+        return rekeyed(o, false, null);
+    }
+
+    /**
+     * {@code actual} with each name both maps have, but in different namespaces, spelled with its
+     * namespace so that it is no longer the name {@code expected} has. {@code actual} itself when
+     * there is none: only a name both sides know the namespace of can differ by it.
+     */
+    public static ElementMap apart(ElementMap actual, ElementMap expected) {
+        Map<String, String> names = null;
+        if (actual.uris != null && expected.uris != null) {
+            for (int i = 0; i < actual.urisLength; i += 2) {
+                String name = (String) actual.uris[i];
+                if (actual.uris[i + 1] instanceof String uri && actual.containsKey(name) && expected.containsKey(name)
+                        && expected.uriOf(name) instanceof String other && !uri.equals(other)
+                        && !uri.equals(UNDECLARED) && !other.equals(UNDECLARED)) {
+                    if (names == null) {
+                        names = new HashMap<>();
+                    }
+                    names.put(name, "{" + uri + "}" + name);
+                }
+            }
+        }
+        return names == null ? actual : actual.renamed(names);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object rekeyed(Object o, boolean expanded, boolean[] undeclared) {
+        if (o instanceof List<?> list) {
+            List<Object> each = new ArrayList<>(list.size());
+            list.forEach(item -> each.add(rekeyed(item, expanded, undeclared)));
+            return each;
+        }
+        if (!(o instanceof ElementMap map) || !map.is(ElementMap.NAMES)) {
+            return o;
+        }
+        if (map.is(ElementMap.ATTRIBUTES)) {
+            ElementMap attribs = new ElementMap(0);
+            map.forEach((name, value) -> {
+                String uri = map.uri(name, 0);
+                if (!XMLConstants.XMLNS_ATTRIBUTE_NS_URI.equals(uri)) {
+                    String key = expanded ? expandedName(name, uri, undeclared) : name;
+                    attribs.add(key, value);
+                    if (XSI_NS.equals(uri)) {
+                        attribs.setUri(-1, key, uri); // by which the attribute still says nil
+                    }
+                }
+            });
+            return attribs;
+        }
+        if (map.isWrapper()) {
+            Object attribs = rekeyed(map.get("@"), expanded, undeclared);
+            Object value = rekeyed(map.get("_"), expanded, undeclared);
+            if (attribs instanceof Map<?, ?> none && none.isEmpty()) {
+                return value;
+            }
+            ElementMap wrapper = new ElementMap(ElementMap.PAIR);
+            wrapper.put("_", value);
+            wrapper.put("@", attribs);
+            return wrapper;
+        }
+        ElementMap children = new ElementMap(0);
+        map.eachChild((name, at, value) -> {
+            String key = expanded ? expandedName(name, map.uri(name, at), undeclared)
+                    : name == null ? null : name.substring(name.lastIndexOf(':') + 1);
+            Object child = rekeyed(value, expanded, undeclared);
+            Object known = children.get(key);
+            if (known instanceof List<?>) {
+                ((List<Object>) known).add(child);
+            } else if (children.containsKey(key)) {
+                List<Object> list = new ArrayList<>();
+                list.add(known);
+                list.add(child);
+                children.put(key, list);
+            } else {
+                children.put(key, child);
+            }
+        });
+        return children;
+    }
+
+    private static String expandedName(String name, String uri, boolean[] undeclared) {
+        if (uri == null) {
+            return name; // in no namespace, or written to the map since
+        }
+        if (uri.equals(UNDECLARED)) {
+            undeclared[0] = true;
+            return name;
+        }
+        return "{" + uri + "}" + name.substring(name.indexOf(':') + 1);
     }
 
     private static String expandedName(Node node) {
@@ -517,14 +1228,7 @@ public class Xml {
         }
         String name = element.getNodeName();
         int pos = name.indexOf(':');
-        String declaration = pos == -1 ? "xmlns" : "xmlns:" + name.substring(0, pos);
-        for (Node node = element; node != null && node.getNodeType() == Node.ELEMENT_NODE; node = node.getParentNode()) {
-            Attr attr = ((Element) node).getAttributeNode(declaration);
-            if (attr != null) {
-                return attr.getValue().isEmpty() ? null : attr.getValue();
-            }
-        }
-        return null;
+        return declaredUri(element, pos == -1 ? "xmlns" : "xmlns:" + name.substring(0, pos));
     }
 
     @SuppressWarnings("unchecked")
@@ -532,7 +1236,7 @@ public class Xml {
                                                         java.util.function.Function<Node, Object> converter) {
         NodeList nodes = node.getChildNodes();
         int childCount = nodes.getLength();
-        Map<String, Object> map = new LinkedHashMap<>(childCount);
+        Map<String, Object> map = new ElementMap(0);
         for (int i = 0; i < childCount; i++) {
             Node child = nodes.item(i);
             if (child.getNodeType() != Node.ELEMENT_NODE) {
@@ -558,16 +1262,20 @@ public class Xml {
     }
 
     @SuppressWarnings("unchecked")
-    private static Object getElementAsObject(Node node, boolean removeNamespace) {
+    private static Object getElementAsObject(Node node, int names, Declared scope) {
+        boolean removeNamespace = names == 0;
         int childElementCount = getChildElementCount(node);
         if (childElementCount == 0) {
             String textContent = node.getTextContent();
             return StringUtils.isBlank(textContent) ? null:
                     textContent;
         }
-        Map<String, Object> map = new LinkedHashMap<>(childElementCount);
+        ElementMap map = new ElementMap(names);
         NodeList nodes = node.getChildNodes();
         int childCount = nodes.getLength();
+        String first = null;
+        boolean prefixesVary = false;
+        long locals = 0; // a bit for the local name of each child, once their prefixes are not all one
         for (int i = 0; i < childCount; i++) {
             Node child = nodes.item(i);
             if (child.getNodeType() != Node.ELEMENT_NODE) {
@@ -575,24 +1283,71 @@ public class Xml {
             }
             String childName = removeNamespace
                     ? child.getNodeName().replaceFirst("(^.*:)", "") : child.getNodeName();
-            Object childValue = toObject(child, removeNamespace);
+            Declared own = scope == null ? null : declared(child, scope);
+            Object childValue = toObject(child, names, own);
+            boolean repeated = map.containsKey(childName);
             // auto detect repeating elements
-            if (map.containsKey(childName)) {
+            if (repeated) {
                 Object temp = map.get(childName);
                 if (temp instanceof List) {
                     List<Object> list = (List<Object>) temp;
                     list.add(childValue);
                 } else {
                     List<Object> list = new ArrayList<>(childCount);
-                    map.put(childName, list);
+                    map.add(childName, list);
                     list.add(temp);
                     list.add(childValue);
                 }
             } else {
-                map.put(childName, childValue);
+                map.add(childName, childValue);
+            }
+            if (removeNamespace) {
+                continue;
+            }
+            map.named(childName, namespaceOf(child, childName, false, own), repeated);
+            if (!repeated && map.order == null) {
+                // two names can share a local name only once the prefixes are not all one
+                if (first == null) {
+                    first = childName;
+                } else if (prefixesVary) {
+                    if (locals == 0) {
+                        for (String name : map.keySet()) {
+                            if (name != childName) { // the key just put is this very string
+                                locals |= localBit(name);
+                            }
+                        }
+                    }
+                    long local = localBit(childName);
+                    if ((locals & local) != 0) {
+                        map.orderIfShared(childName);
+                    }
+                    locals |= local;
+                } else if (!samePrefix(first, childName)) {
+                    prefixesVary = true;
+                    map.orderIfShared(childName);
+                }
             }
         }
         return map;
+    }
+
+    // one of 64 bits by the local name, so that two names of one local name have one bit
+    private static long localBit(String name) {
+        int colon = name.indexOf(':');
+        int hash = 0;
+        if (colon == -1) {
+            hash = name.hashCode();
+        } else {
+            for (int i = colon + 1; i < name.length(); i++) {
+                hash = 31 * hash + name.charAt(i);
+            }
+        }
+        return 1L << (hash & 63);
+    }
+
+    private static boolean samePrefix(String name, String other) {
+        int colon = name.indexOf(':');
+        return other.indexOf(':') == colon && (colon == -1 || other.regionMatches(0, name, 0, colon));
     }
 
     public static int getChildElementCount(Node node) {
@@ -608,13 +1363,17 @@ public class Xml {
         return childElementCount;
     }
 
-    private static Map<String, Object> getAttributes(Node node) {
+    private static ElementMap getAttributes(Node node, int names, Declared scope) {
         NamedNodeMap attribs = node.getAttributes();
         int attribCount = attribs.getLength();
-        Map<String, Object> map = new LinkedHashMap<>(attribCount);
+        ElementMap map = new ElementMap(names == 0 ? 0 : names | ElementMap.ATTRIBUTES);
         for (int j = 0; j < attribCount; j++) {
             Node attrib = attribs.item(j);
-            map.put(attrib.getNodeName(), attrib.getNodeValue());
+            String name = attrib.getNodeName();
+            map.add(name, attrib.getNodeValue());
+            if (names != 0) {
+                map.named(name, namespaceOf(attrib, name, true, scope), false);
+            }
         }
         return map;
     }

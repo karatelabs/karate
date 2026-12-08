@@ -48,6 +48,8 @@ import io.karatelabs.output.LogContext;
 import org.slf4j.Logger;
 import io.karatelabs.match.Match;
 import io.karatelabs.match.Result;
+import io.karatelabs.js.XmlRead;
+import io.karatelabs.match.XmlActual;
 
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
@@ -1118,6 +1120,45 @@ public class StepExecutor {
         return KarateJsUtils.evalXmlPath(node, path, xmlNamespaces());
     }
 
+    // ========== XML as a match's actual value ==========
+    // What was read is told to the XmlActual the match operand's evaluation was given and to no
+    // other: a nested karate.get or karate.match evaluates with its own, or with none.
+
+    private Object evalXmlPath(Node node, String path, XmlActual xml) {
+        if (xml == null) {
+            return evalXmlPath(node, path);
+        }
+        xml.read();
+        return KarateJsUtils.evalXmlPath(node, path, xmlNamespaces(), xml);
+    }
+
+    // an XPath that finds nothing is not present, and to a match is also null
+    private Object evalXmlPathOrMiss(Node node, String path, XmlActual xml) {
+        Object result = evalXmlPath(node, path, xml);
+        if (xml != null && result == null) {
+            xml.missing(false);
+            return "#notpresent";
+        }
+        return result;
+    }
+
+    // JsonPath over XML reads Xml.toObject's map, where a name may leave out its prefix
+    private Object readXmlJsonPath(Node node, String jsonPath, XmlActual xml) {
+        if (xml != null) {
+            xml.read();
+        }
+        return Json.readPath(Xml.toObject(node), jsonPath);
+    }
+
+    /**
+     * Evaluates as JavaScript and says what {@code js} read out of XML, as the engine that read
+     * it says: the member reads tell it, and nothing here reads the path again.
+     */
+    private Object evalPath(String js, XmlActual xml) {
+        xml.takePath();
+        return runtime.eval(js, xml);
+    }
+
     private void executeXmlString(Step step) {
         String text = step.getText();
         int eqIndex = StepUtils.findAssignmentOperator(text);
@@ -1379,7 +1420,14 @@ public class StepExecutor {
      */
     public Result evalMatchString(String expression, String docString) {
         MatchExpression expr = GherkinParser.parseMatchExpression(expression);
-        Object actual = evalMatchExpression(expr.getActualExpr(), false);
+        XmlActual xml = idleXmlActual != null ? idleXmlActual : new XmlActual();
+        idleXmlActual = null;
+        Object actual = evalMatchExpression(expr.getActualExpr(), false, xml);
+        if (!xml.isRead()) {
+            xml.takePath();
+            idleXmlActual = xml;
+            xml = null;
+        }
         Object expected;
         if (docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())) {
             // DocString provides the expected value (e.g. match foo contains deep """ {...} """)
@@ -1389,8 +1437,11 @@ public class StepExecutor {
         }
         Match.Type matchType = Match.Type.valueOf(expr.getMatchTypeName());
         boolean matchEachEmptyAllowed = runtime.getConfig().isMatchEachEmptyAllowed();
-        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
-                matchType, actual, expected, matchEachEmptyAllowed);
+        Result result = xml == null
+                ? Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
+                matchType, actual, expected, matchEachEmptyAllowed)
+                : Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
+                matchType, actual, expected, matchEachEmptyAllowed, xml);
         String expectedExpr = docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())
                 ? docString : expr.getExpectedExpr();
         // fired before the caller throws, so a failed match still carries its evidence
@@ -1429,12 +1480,23 @@ public class StepExecutor {
         }
     }
 
+    // An XmlActual that was told of no XML, kept for the next match's actual expression: most
+    // read none. It is taken from here before it is handed to an evaluation.
+    private XmlActual idleXmlActual;
+
+    private Object evalMatchExpression(String expr, boolean forMatch) {
+        return evalMatchExpression(expr, forMatch, null);
+    }
+
     /**
      * Evaluates expressions in match statements, handling both JS and jsonpath.
      * Detects jsonpath patterns like var[*].path, $var[*].path, and uses
      * jsonpath evaluation for those instead of JS.
+     *
+     * @param xml told what the expression reads out of an XML node, null when nothing is to be
+     *            told (the expected side); a branch that holds no XML node tells it nothing
      */
-    private Object evalMatchExpression(String expr, boolean forMatch) {
+    private Object evalMatchExpression(String expr, boolean forMatch, XmlActual xml) {
         if (expr == null || expr.isEmpty()) {
             return null;
         }
@@ -1466,14 +1528,14 @@ public class StepExecutor {
 
         // Handle get[N] or get syntax (same as in def)
         if (expr.startsWith("get[") || expr.startsWith("get ")) {
-            return evalGetExpression(expr);
+            return evalGetExpression(expr, xml);
         }
 
         // Handle $varname patterns - could be jsonpath OR xpath on XML variable
         // $varname/xpath, $varname /xpath, $[...], $., $varname[*].path
         if (expr.startsWith("$")) {
             // A missing JSONPath surfaces as #notpresent — see evalDollarPrefixedExpression.
-            return evalDollarPrefixedExpression(expr);
+            return evalDollarPrefixedExpression(expr, xml);
         }
 
         // Handle bare xpath on response: "//xpath" or "/xpath"
@@ -1481,19 +1543,16 @@ public class StepExecutor {
         if (expr.startsWith("/")) {
             Object response = runtime.getVariable("response");
             if (response instanceof Node) {
-                return evalXmlPath((Node) response, expr);
+                return evalXmlPathOrMiss((Node) response, expr, xml);
             }
         }
 
         // Handle "varname /" syntax - XPath root shortcut for XML variable
         // e.g., "temp /" means the root of the XML document stored in 'temp'
-        if (expr.endsWith(" /") || expr.equals("/")) {
-            String varName = expr.endsWith(" /") ? expr.substring(0, expr.length() - 2).trim() : null;
-            if (varName != null) {
-                Object target = runtime.getVariable(varName);
-                if (target instanceof Node) {
-                    return target; // Return the XML node directly
-                }
+        if (expr.endsWith("/") && expr.length() > 1 && Character.isWhitespace(expr.charAt(expr.length() - 2))) {
+            Object target = runtime.getVariable(expr.substring(0, expr.length() - 1).trim());
+            if (target instanceof Node) {
+                return target; // Return the XML node directly
             }
         }
 
@@ -1501,10 +1560,13 @@ public class StepExecutor {
         // - "varname /xpath/path" (with space)
         // - "varname/xpath/path" (no space) - V1 compatibility
         // - "varname //xpath" (double-slash xpath)
-        Object xpathResult = tryEvalXPathExpression(expr);
+        Object xpathResult = tryEvalXPathExpression(expr, xml);
         if (xpathResult != null) {
             // If XPath was evaluated but path not found, return #notpresent
             if (xpathResult == XPATH_NOT_PRESENT) {
+                if (xml != null) {
+                    xml.missing(true);
+                }
                 return "#notpresent";
             }
             return xpathResult;
@@ -1512,7 +1574,7 @@ public class StepExecutor {
 
         // Handle XPath function syntax: "varname function(/xpath)"
         // e.g., "foo count(/records//record)" or "xml //record[@index=2]"
-        int spaceIdx = expr.indexOf(' ');
+        int spaceIdx = whitespaceIndex(expr);
         if (spaceIdx > 0) {
             String varName = expr.substring(0, spaceIdx);
             String remainder = expr.substring(spaceIdx + 1).trim();
@@ -1520,7 +1582,7 @@ public class StepExecutor {
             if (remainder.startsWith("/") || isXPathFunction(remainder)) {
                 Object target = runtime.getVariable(varName);
                 if (target instanceof Node) {
-                    return evalXmlPathWithFunction((Node) target, remainder);
+                    return evalXmlPathWithFunction((Node) target, remainder, xml);
                 }
             }
         }
@@ -1545,14 +1607,24 @@ public class StepExecutor {
                 String varName = firstDot > 0 ? basePath.substring(0, firstDot) : basePath;
                 if (varName.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
                     Object target;
+                    String jsonPath = "$" + expr.substring(splitIdx);
                     if (firstDot > 0) {
                         // Evaluate dotted path (e.g., "response.kittens") via JS
-                        target = runtime.eval(basePath);
+                        XmlActual base = xml != null ? xml : idleXmlActual != null ? idleXmlActual : (idleXmlActual = new XmlActual());
+                        target = evalPath(basePath, base);
+                        if (base.takePath() == XmlRead.VALUE && (target instanceof Map || target instanceof List)) {
+                            if (xml != null) {
+                                xml.read(); // a part of XML, still its map
+                            }
+                            return Json.readPath(target, jsonPath);
+                        }
                     } else {
                         target = runtime.getVariable(varName);
                     }
                     if (target != null) {
-                        String jsonPath = "$" + expr.substring(splitIdx);
+                        if (target instanceof Node node) {
+                            return readXmlJsonPath(node, jsonPath, xml);
+                        }
                         return JsonPath.read(target, jsonPath);
                     }
                 }
@@ -1562,11 +1634,19 @@ public class StepExecutor {
         // Handle "varname $jsonpath" pattern for JSONPath on a variable
         // e.g., "jsonVar $.root.foo._" means apply JSONPath "$.root.foo._" to jsonVar
         int dollarIdx = expr.indexOf(" $");
+        int gapIdx = whitespaceIndex(expr);
+        if (gapIdx > 0 && (dollarIdx < 0 || gapIdx < dollarIdx) && expr.substring(gapIdx).trim().startsWith("$")
+                && runtime.getVariable(expr.substring(0, gapIdx)) instanceof Node) {
+            dollarIdx = gapIdx; // XML is read by the path after its name, whatever parts the two
+        }
         if (dollarIdx > 0) {
             String varName = expr.substring(0, dollarIdx).trim();
             String jsonPath = expr.substring(dollarIdx + 1).trim();
             if (StepUtils.isValidVariableName(varName) && jsonPath.startsWith("$")) {
                 Object target = runtime.getVariable(varName);
+                if (target instanceof Node node) {
+                    return readXmlJsonPath(node, jsonPath, xml);
+                }
                 if (target != null) {
                     return JsonPath.read(target, jsonPath);
                 }
@@ -1581,8 +1661,13 @@ public class StepExecutor {
         boolean propertyAccessChain = expr.contains(".") && !expr.contains("(");
         Object result;
         try {
-            result = runtime.eval(wrapJsonLikeExpression(expr));
+            String js = wrapJsonLikeExpression(expr);
+            result = xml == null ? runtime.eval(js) : evalPath(js, xml);
         } catch (Exception e) {
+            if (xml != null && xml.takePath() == XmlRead.ABSENT) {
+                xml.read(); // the error is that of a step from where the XML has nothing
+                return "#notpresent";
+            }
             // Navigating through an undefined/null intermediate throws. Degrade to
             // #notpresent — but only when the chain's root variable is actually defined,
             // so a genuinely undefined root (e.g. a typo'd variable) still surfaces.
@@ -1590,6 +1675,16 @@ public class StepExecutor {
                 return "#notpresent";
             }
             throw e;
+        }
+
+        if (xml != null) {
+            // a path into XML: what is not there is not present however it is written, and
+            // what is there and empty is null
+            XmlRead path = xml.takePath();
+            if (path != XmlRead.NONE) {
+                xml.read();
+                return path == XmlRead.ABSENT ? "#notpresent" : result;
+            }
         }
 
         // Check for "not present" case: if result is null and expression is property access
@@ -1641,6 +1736,12 @@ public class StepExecutor {
         return !root.isEmpty() && runtime.getAllVariables().containsKey(root);
     }
 
+    // a variable that is defined and null: $name/xpath in a match finds nothing. Without the $
+    // the text may be a division, so it is read as it was
+    private boolean isNullVariable(String name) {
+        return runtime.getAllVariables().containsKey(name) && runtime.getVariable(name) == null;
+    }
+
     /** Sentinel value indicating XPath was evaluated but returned no result. */
     private static final Object XPATH_NOT_PRESENT = new Object();
 
@@ -1654,6 +1755,10 @@ public class StepExecutor {
      * @return the XPath result, XPATH_NOT_PRESENT if path not found, or null if expression is not an XPath pattern
      */
     private Object tryEvalXPathExpression(String expr) {
+        return tryEvalXPathExpression(expr, null);
+    }
+
+    private Object tryEvalXPathExpression(String expr, XmlActual xml) {
         // Pattern 1: "varname /xpath" or "varname //xpath" (with space)
         int spaceSlashIdx = expr.indexOf(" /");
         if (spaceSlashIdx > 0) {
@@ -1662,7 +1767,7 @@ public class StepExecutor {
             if (StepUtils.isValidVariableName(varName)) {
                 Object target = runtime.getVariable(varName);
                 if (target instanceof Node) {
-                    Object result = evalXmlPath((Node) target, xpath);
+                    Object result = evalXmlPath((Node) target, xpath, xml);
                     return result == null ? XPATH_NOT_PRESENT : result;
                 }
             }
@@ -1674,12 +1779,12 @@ public class StepExecutor {
         if (slashIdx > 0 && (spaceSlashIdx < 0 || slashIdx < spaceSlashIdx)) {
             // Make sure the character before / is not a space
             if (expr.charAt(slashIdx - 1) != ' ') {
-                String varName = expr.substring(0, slashIdx);
+                String varName = expr.substring(0, slashIdx).trim(); // a tab parts the two as a space does
                 if (StepUtils.isValidVariableName(varName)) {
                     Object target = runtime.getVariable(varName);
                     if (target instanceof Node) {
                         String xpath = expr.substring(slashIdx);
-                        Object result = evalXmlPath((Node) target, xpath);
+                        Object result = evalXmlPath((Node) target, xpath, xml);
                         return result == null ? XPATH_NOT_PRESENT : result;
                     }
                 }
@@ -1687,6 +1792,15 @@ public class StepExecutor {
         }
 
         return null; // Not an XPath expression
+    }
+
+    private static int whitespaceIndex(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (Character.isWhitespace(text.charAt(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -1701,10 +1815,13 @@ public class StepExecutor {
      * Evaluates XPath or XPath function on an XML node.
      * Handles functions like count() that return values instead of nodes.
      */
-    private Object evalXmlPathWithFunction(Node node, String path) {
+    private Object evalXmlPathWithFunction(Node node, String path, XmlActual xml) {
+        if (xml != null) {
+            xml.read();
+        }
         // Try to evaluate as normal XPath returning nodes
         try {
-            Object result = evalXmlPath(node, path);
+            Object result = evalXmlPath(node, path, xml);
             if (result != null) {
                 return result;
             }
@@ -1746,8 +1863,12 @@ public class StepExecutor {
      * absent intermediate ("Missing property in path"); both collapse to the same marker.
      */
     private Object evalDollarPrefixedExpression(String expr) {
+        return evalDollarPrefixedExpression(expr, null);
+    }
+
+    private Object evalDollarPrefixedExpression(String expr, XmlActual xml) {
         try {
-            return evalDollarPrefixedExpressionInternal(expr);
+            return evalDollarPrefixedExpressionInternal(expr, xml);
         } catch (PathNotFoundException e) {
             return "#notpresent";
         }
@@ -1760,7 +1881,7 @@ public class StepExecutor {
      * - $[...] or $. - jsonpath on response
      * - $varname[*].path - jsonpath on variable
      */
-    private Object evalDollarPrefixedExpressionInternal(String expr) {
+    private Object evalDollarPrefixedExpressionInternal(String expr, XmlActual xml) {
         String withoutDollar = expr.substring(1);
 
         // Special case: bare $ means 'response' variable
@@ -1772,6 +1893,9 @@ public class StepExecutor {
         if (withoutDollar.startsWith("[") || withoutDollar.startsWith(".")) {
             Object target = runtime.getVariable("response");
             String path = "$" + withoutDollar;
+            if (target instanceof Node node) {
+                return readXmlJsonPath(node, path, xml);
+            }
             return JsonPath.read(toJsonForJsonPath(target), path);
         }
 
@@ -1789,12 +1913,12 @@ public class StepExecutor {
         // Check for XPath patterns first: $varname /xpath or $varname/xpath
         if (spaceSlashIdx > 0) {
             // $varname /xpath (with space)
-            varName = withoutDollar.substring(0, spaceSlashIdx);
+            varName = withoutDollar.substring(0, spaceSlashIdx).trim();
             path = withoutDollar.substring(spaceSlashIdx + 1).trim();
             isXPath = true;
         } else if (slashIdx > 0 && (dotIdx < 0 || slashIdx < dotIdx) && (bracketIdx < 0 || slashIdx < bracketIdx)) {
             // $varname/xpath (no space)
-            varName = withoutDollar.substring(0, slashIdx);
+            varName = withoutDollar.substring(0, slashIdx).trim();
             path = withoutDollar.substring(slashIdx);
             isXPath = true;
         } else if (dotIdx > 0 && (bracketIdx < 0 || dotIdx < bracketIdx)) {
@@ -1811,16 +1935,27 @@ public class StepExecutor {
         }
 
         Object target = runtime.getVariable(varName);
+        if (isXPath && target instanceof Node node) {
+            return evalXmlPathOrMiss(node, path, xml);
+        }
+        if (isXPath && target != null && StepUtils.isValidVariableName(varName)) {
+            // an XPath reads XML only: a JSON variable has none to read
+            throw new RuntimeException("'" + varName + "' is not XML (" + KarateJsUtils.typeOf().invoke(target)
+                    + "), so the XPath '" + path + "' cannot be read from it");
+        }
         if (target == null) {
+            if (isXPath && xml != null && isNullVariable(varName)) {
+                xml.missing(false); // nothing to read, as a JSON path on a null variable finds nothing
+                return "#notpresent";
+            }
             return null;
         }
 
         if (isXPath) {
-            if (target instanceof Node) {
-                return evalXmlPath((Node) target, path);
-            }
             // Fall back to jsonpath if not XML
             return JsonPath.read(toJsonForJsonPath(target), "$" + path);
+        } else if (target instanceof Node node) {
+            return readXmlJsonPath(node, path, xml);
         } else {
             // JsonPath
             return JsonPath.read(toJsonForJsonPath(target), path);
@@ -3288,6 +3423,10 @@ public class StepExecutor {
      * Examples: get[0] foo[*].name, get foo $..bar, get xml //xpath
      */
     private Object evalGetExpression(String expr) {
+        return evalGetExpression(expr, null);
+    }
+
+    private Object evalGetExpression(String expr, XmlActual xml) {
         int index = -1;
         String remainder;
 
@@ -3317,6 +3456,10 @@ public class StepExecutor {
             int spaceIdx = remainder.indexOf(' ');
             int dotIdx = remainder.indexOf('.');
             int bracketIdx = remainder.indexOf('[');
+            int gapIdx = whitespaceIndex(remainder);
+            if (gapIdx > 0 && gapIdx != spaceIdx && runtime.getVariable(remainder.substring(0, gapIdx)) instanceof Node) {
+                spaceIdx = gapIdx; // XML is read by the path after its name, whatever parts the two
+            }
 
             if (spaceIdx > 0
                     && (dotIdx < 0 || spaceIdx < dotIdx)
@@ -3343,7 +3486,11 @@ public class StepExecutor {
 
         // Handle XPath for XML nodes
         if (target instanceof Node && path != null && path.startsWith("/")) {
-            Object result = evalXmlPath((Node) target, path);
+            Object result = evalXmlPath((Node) target, path, xml);
+            if (xml != null && result == null) {
+                xml.missing(false);
+                return "#notpresent";
+            }
             return applyGetIndex(result, index);
         }
 
@@ -3363,7 +3510,8 @@ public class StepExecutor {
             // parsed first or jayway treats it as a scalar leaf. v1 force-parsed here too, and
             // the sibling `$`-path form already does - without it `get json.a.b` silently
             // answers #notpresent (or [] for an indefinite path) where `$json.a.b` answers 1.
-            result = JsonPath.read(toJsonForJsonPath(target), jsonPath);
+            result = target instanceof Node node ? readXmlJsonPath(node, jsonPath, xml)
+                    : JsonPath.read(toJsonForJsonPath(target), jsonPath);
         } catch (PathNotFoundException e) {
             // v1 parity: a missing property in the JsonPath (e.g. a filter like
             // `get[0] $.items[?(@.type=='x')].id` where `items` is absent) degrades to

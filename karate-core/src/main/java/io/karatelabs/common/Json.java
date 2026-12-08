@@ -23,9 +23,11 @@
  */
 package io.karatelabs.common;
 
+import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
+import com.jayway.jsonpath.spi.json.JsonSmartJsonProvider;
 import net.minidev.json.JSONStyle;
 import net.minidev.json.JSONValue;
 import net.minidev.json.parser.JSONParser;
@@ -101,6 +103,52 @@ public class Json {
                 JSONValue.writeJSONString(strings, out, style);
             }
         });
+    }
+
+    /**
+     * Jayway's defaults, except that on a map {@link Xml#toObject} built a property step also
+     * finds the element or attribute that carries the name behind a prefix, and the child of an
+     * element with attributes ({@link Xml.ElementMap#find}).
+     */
+    public static final Configuration XML_AWARE = Configuration.builder().jsonProvider(new JsonSmartJsonProvider() {
+        @Override
+        public Object getMapValue(Object obj, String key) {
+            if (obj instanceof Xml.ElementMap map && !map.containsKey(key)) {
+                return Xml.find(map, key, UNDEFINED);
+            }
+            return super.getMapValue(obj, key);
+        }
+
+        @Override
+        public Collection<String> getPropertyKeys(Object obj) {
+            Collection<String> keys = super.getPropertyKeys(obj);
+            if (!(obj instanceof Xml.ElementMap map) || Xml.isWrapper(map)) {
+                return keys;
+            }
+            // a deep scan asks the keys whether they hold a name, then walks them: the walk
+            // reaches the child of an element with attributes by itself, so only the prefix is seen through
+            return new AbstractCollection<>() {
+                @Override
+                public Iterator<String> iterator() {
+                    return keys.iterator();
+                }
+
+                @Override
+                public int size() {
+                    return keys.size();
+                }
+
+                @Override
+                public boolean contains(Object o) {
+                    return keys.contains(o) || o instanceof String name && Xml.localKey(keys, name) != null;
+                }
+            };
+        }
+    }).build();
+
+    /** Reads a JsonPath off {@code target} with {@link #XML_AWARE}. */
+    public static <T> T readPath(Object target, String path) {
+        return JsonPath.using(XML_AWARE).parse(target).read(path);
     }
 
     private final DocumentContext doc;

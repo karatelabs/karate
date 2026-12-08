@@ -338,6 +338,18 @@ public class Engine {
     }
 
     /**
+     * Evaluates like {@link #eval(String)}, and tells {@code read} what the text read out of
+     * XML (see {@link XmlRead}) once the evaluation has ended, the asynchronous work this call
+     * drains included. One that ends in an error read {@link XmlRead#NONE}, unless the error is
+     * that of the path itself stepping on from where the XML has nothing and no asynchronous
+     * work is left undone: {@link XmlRead#ABSENT}. A text that does not parse is not evaluated,
+     * and nothing is told.
+     */
+    public Object eval(String text, Consumer<XmlRead> read) {
+        return evalInternal(Resource.text(text), null, read);
+    }
+
+    /**
      * Parses JS source text into an AST {@link Node} without evaluating it.
      * Exposed for tools (linters, formatters, AST patchers) that need source
      * positions and structure but not execution.
@@ -511,21 +523,29 @@ public class Engine {
     }
 
     private Object evalInternal(Resource resource, Map<String, Object> localVars) {
+        return evalInternal(resource, localVars, null);
+    }
+
+    private Object evalInternal(Resource resource, Map<String, Object> localVars, Consumer<XmlRead> read) {
         Node program;
         try {
             program = parser(resource).parse();
         } catch (StackOverflowError e) {
             throw JsErrorException.stackExceededAtBoundary();
         }
-        return evalInternal(program, localVars);
+        return evalInternal(program, localVars, read);
     }
 
     private Object evalInternal(Node program, Map<String, Object> localVars) {
+        return evalInternal(program, localVars, null);
+    }
+
+    private Object evalInternal(Node program, Map<String, Object> localVars, Consumer<XmlRead> read) {
         checkPoisoned();
         boolean outermost = enterEvalScope();
         AsyncScope scope = currentScope();
         try {
-            return evalScoped(program, localVars, scope, outermost);
+            return evalScoped(program, localVars, scope, outermost, read);
         } finally {
             if (outermost) {
                 closeScope(scope, "eval complete");
@@ -534,7 +554,8 @@ public class Engine {
         }
     }
 
-    private Object evalScoped(Node program, Map<String, Object> localVars, AsyncScope scope, boolean outermost) {
+    private Object evalScoped(Node program, Map<String, Object> localVars, AsyncScope scope, boolean outermost,
+                              Consumer<XmlRead> read) {
         try {
             root.evalId++;
             CoreContext context;
@@ -543,6 +564,9 @@ public class Engine {
             } else {
                 CoreContext parent = new CoreContext(root, null, -1, new Node(NodeType.ROOT), ContextScope.GLOBAL, bindings);
                 context = new CoreContext(root, parent, 0, program, ContextScope.GLOBAL, new BindingsStore(localVars));
+            }
+            if (read != null) {
+                return evalTelling(program, context, scope, outermost, read);
             }
             Object result = runLocked(program, context);
             // the end-of-eval drain runs outside jsLock — it re-acquires per job
@@ -588,6 +612,37 @@ public class Engine {
             int throwLine = authored ? ((EngineException) e).getThrowLine() : 0;
             throw new EngineException(message, e, jsErrorName, jsMessage, authored, thrownValue, throwLine);
         }
+    }
+
+    /**
+     * The evaluation of {@link #evalScoped}, telling {@code read} once it has ended. What ran to
+     * a value is told only when the drain and the conversion that follow succeed as well, and an
+     * error stands for a path that found nothing only when no asynchronous work is left undone.
+     */
+    private Object evalTelling(Node program, CoreContext context, AsyncScope scope, boolean outermost,
+                               Consumer<XmlRead> read) {
+        XmlRead said = XmlRead.NONE;
+        Object value;
+        try {
+            Object result;
+            try {
+                result = runLocked(program, context);
+            } catch (Throwable e) {
+                if (scope.isQuiescent() && scope.trackedRejections().isEmpty()) {
+                    said = PropertyAccess.xmlReadThrown(program, context, e);
+                }
+                throw e;
+            }
+            XmlRead found = PropertyAccess.xmlRead(program, context, result);
+            if (outermost) {
+                result = AsyncSupport.finishScope(this, scope, result);
+            }
+            value = toJava(result);
+            said = found;
+        } finally {
+            read.accept(said);
+        }
+        return value;
     }
 
 }

@@ -97,6 +97,12 @@ class CoreContext implements Context {
     // immediately after getCallable returns, before any further evaluation.
     Object callReceiver;
 
+    // What the member read that just returned read out of an XML node (the value, or one of
+    // PropertyAccess's markers for none), null after any other member read. PropertyAccess
+    // writes it as a read returns and takes it, once, when that read is the object of the next:
+    // only then is the next still a path into the XML.
+    Object xmlRead;
+
     // Captured bindings for closures (references to Slots from function creation time).
     // Stored as an immutable BindingsStore so resolve() walks one chain shape; structural
     // mutation through the captured handle is a no-op (sibling closures still see value

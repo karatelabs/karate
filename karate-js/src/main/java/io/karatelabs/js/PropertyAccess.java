@@ -23,6 +23,7 @@
  */
 package io.karatelabs.js;
 
+import io.karatelabs.common.Xml;
 import io.karatelabs.parser.Node;
 import io.karatelabs.parser.NodeType;
 import io.karatelabs.parser.TokenType;
@@ -734,6 +735,7 @@ class PropertyAccess {
         String name;
         Object object;
         boolean optional;
+        int from = OUT;
 
         // `super.x` — look the property up on the parent prototype, but bind the
         // method receiver (`this`) to the current instance, not the prototype.
@@ -741,6 +743,7 @@ class PropertyAccess {
             ObjectLike superProto = Interpreter.evalSuperBase(context);
             Object v = getByName(superProto, node.get(2).getText(), false, context, functionCall,
                     context.thisObject); // a getter on the parent runs with the instance as `this`
+            clearXmlRead(context);
             if (wantReceiver) context.callReceiver = context.thisObject;
             return v;
         }
@@ -753,9 +756,11 @@ class PropertyAccess {
                 // walk, and the brand check is what reports a foreign receiver.
                 PrivateName pn = PrivateAccess.resolve(keyNode.getText(), context);
                 Object receiver = Interpreter.eval(node.getFirst(), context);
+                clearXmlRead(context);
                 if (receiver == SHORT_CIRCUITED) return SHORT_CIRCUITED;
                 if (optional && (receiver == null || receiver == Terms.UNDEFINED)) return SHORT_CIRCUITED;
                 Object v = PrivateAccess.get(receiver, pn, context);
+                clearXmlRead(context);
                 if (wantReceiver) context.callReceiver = receiver;
                 return v;
             }
@@ -768,6 +773,7 @@ class PropertyAccess {
                     String path = base + "." + name;
                     ExternalAccess ja = context.root.bridge.forType(path);
                     if (ja != null) {
+                        clearXmlRead(context);
                         if (wantReceiver) context.callReceiver = null;
                         if (functionCall) {
                             return (JsConstructor) (c, args) -> ja.construct(args);
@@ -782,23 +788,26 @@ class PropertyAccess {
                     throw new RuntimeException("expression: " + node.getFirst().getText() + " - " + e.getMessage(), e);
                 }
             }
+            from = takeXmlRead(node, object, context);
             // Propagate short-circuit from a deeper ?. step.
-            if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
+            if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
             // Local ?. fires here.
-            if (optional && (object == null || object == Terms.UNDEFINED)) return SHORT_CIRCUITED;
+            if (optional && (object == null || object == Terms.UNDEFINED)) return shortCircuited(from, context);
         } else {
             optional = true;
             if (node.get(1).type == NodeType.REF_BRACKET_EXPR) {
                 object = Interpreter.eval(node.getFirst(), context);
-                if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
+                from = takeXmlRead(node, object, context);
+                if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
                 // ?.[expr] fires here — index is not evaluated when short-circuiting.
-                if (object == null || object == Terms.UNDEFINED) return SHORT_CIRCUITED;
+                if (object == null || object == Terms.UNDEFINED) return shortCircuited(from, context);
                 Object index = Interpreter.eval(node.get(1).get(2), context);
-                Object v = getByIndex(object, index, false, context, functionCall);
+                Object v = readStep(node, object, index, from, false, false, context, functionCall);
                 if (wantReceiver) context.callReceiver = object;
                 return v;
             } else {
                 object = Interpreter.eval(node.getFirst(), context);
+                clearXmlRead(context);
                 if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
                 name = null;
             }
@@ -821,7 +830,7 @@ class PropertyAccess {
             return object;
         }
 
-        Object v2 = getByName(object, name, optional, context, functionCall);
+        Object v2 = readStep(node, object, name, from, true, optional, context, functionCall);
         if (wantReceiver) context.callReceiver = object;
         return v2;
     }
@@ -844,24 +853,210 @@ class PropertyAccess {
                 if (context.isStopped()) return Terms.UNDEFINED;
             }
             JsSymbol sym = JsSymbol.keyedBy(index);
+            Object result;
             if (sym != null) {
                 // the lookup walks the super base, but `this` stays the receiver
-                return superProto instanceof JsObject jo
+                result = superProto instanceof JsObject jo
                         ? jo.getSymbolMember(sym, context.thisObject, context) : Terms.UNDEFINED;
+            } else {
+                result = getByName(superProto, Terms.toPropertyKey(index), false, context, functionCall,
+                        context.thisObject);
             }
-            return getByName(superProto, Terms.toPropertyKey(index), false, context, functionCall,
-                    context.thisObject);
+            clearXmlRead(context);
+            return result;
         }
         Object object = Interpreter.eval(node.getFirst(), context);
-        if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
+        int from = takeXmlRead(node, object, context);
+        if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
         Object index = Interpreter.eval(node.get(2), context);
-        Object result = getByIndex(object, index, false, context, functionCall);
+        Object result = readStep(node, object, index, from, false, false, context, functionCall);
         // PROPERTY_GET: a value read (not a method-call receiver fetch). Guarded so the
         // Object[] is only built when a listener is attached (bracket reads are hot).
         if (!functionCall && context.root.listener != null) {
+            Object read = context.xmlRead; // what the listener evaluates is no part of this read
             context.event(EventType.PROPERTY_GET, node, new Object[]{object, index, result});
+            context.xmlRead = read;
         }
         return result;
+    }
+
+    // A DOM node reads as the map Xml.toObject builds of it, and in a path that starts at the
+    // node a name may leave out its prefix. That holds for the path only: the map a step
+    // returns is an ordinary map wherever else it is held, read by the keys it has.
+    // CoreContext.xmlRead says what the member read that just returned read out of XML: the
+    // map, list or text, or one of the two below when there is no object to say it with.
+
+    /** An empty element. */
+    private static final Object XML_NULL = new Object();
+    /** No element: a name or an index the XML does not have, or a step from where there is none. */
+    private static final Object XML_ABSENT = new Object();
+
+    /** A step from where there is none: the member read that threw for it, and what it threw. */
+    private record XmlGone(Node at, RuntimeException error) {
+    }
+
+    private static final Object NOT_XML = new Object();
+    private static final int OUT = 0; // the object of the read is not in a path into XML
+    private static final int IN = 1; // it is what the path read
+    private static final int GONE = 2; // the path read nothing there: no element, or an empty one
+
+    private static boolean isMemberRead(Node node) {
+        return node.type == NodeType.REF_BRACKET_EXPR
+                || node.type == NodeType.REF_DOT_EXPR && node.get(1).type != NodeType.FN_CALL_EXPR;
+    }
+
+    private static void clearXmlRead(CoreContext context) {
+        if (context.xmlRead != null) {
+            context.xmlRead = null;
+        }
+    }
+
+    /**
+     * Where {@code object}, the object of the member read {@code node}, stands in a path into
+     * XML: it does only as what the member read it is written as just read out of it. Taken
+     * once: forgotten here.
+     */
+    private static int takeXmlRead(Node node, Object object, CoreContext context) {
+        Object read = context.xmlRead;
+        if (read == null) {
+            return OUT;
+        }
+        context.xmlRead = null;
+        if (!isMemberRead(node.getFirst())) {
+            return OUT;
+        }
+        if (read == object) {
+            return IN;
+        }
+        boolean nothing = object == null || object == Terms.UNDEFINED || object == SHORT_CIRCUITED;
+        return nothing && (read == XML_NULL || read == XML_ABSENT) ? GONE : OUT;
+    }
+
+    // an optional step from where the XML has nothing is still a path that found nothing there
+    private static Object shortCircuited(int from, CoreContext context) {
+        if (from == GONE) {
+            context.xmlRead = XML_ABSENT;
+        }
+        return SHORT_CIRCUITED;
+    }
+
+    /** The member read {@code node} of {@code key}, by name or by index: a step into XML when {@link Xml#step} reads it. */
+    private static Object readStep(Node node, Object object, Object key, int from, boolean byName, boolean optional,
+                                   CoreContext context, boolean functionCall) {
+        if (functionCall || from == OUT && !(object instanceof org.w3c.dom.Node)) {
+            Object value = byName ? getByName(object, (String) key, optional, context, functionCall)
+                    : getByIndex(object, key, false, context, functionCall);
+            clearXmlRead(context);
+            return value;
+        }
+        return readXmlStep(node, object, key, from, byName, optional, context);
+    }
+
+    // apart from readStep, which every member read runs and which stays small enough to inline
+    private static Object readXmlStep(Node node, Object object, Object key, int from, boolean byName, boolean optional,
+                                      CoreContext context) {
+        if (!byName && key instanceof ObjectLike && object != null && object != Terms.UNDEFINED) {
+            key = computedKey(key, context); // once: what it gives is the name asked of the XML and of JavaScript
+            if (context.isStopped()) {
+                clearXmlRead(context);
+                return Terms.UNDEFINED;
+            }
+        }
+        Object at = object instanceof org.w3c.dom.Node dom ? Xml.toObject(dom) : from == IN ? object : null;
+        boolean named = at instanceof Xml.ElementMap && !(key instanceof String) && !(key instanceof JsSymbol);
+        Object asked = named ? Terms.toPropertyKey(key) : key;
+        Object found = Xml.step(at, asked, NOT_XML);
+        if (found != NOT_XML) {
+            if (found == null && (at instanceof List || at instanceof Map<?, ?> names && names.containsKey(asked))) {
+                // an empty element under the very key asked: it is there, and its value is the one
+                // JavaScript reads of that key, undefined for an index written as a string or for
+                // a member of a node with no Java bridge to say it is null
+                Object value = byName ? getByName(object, (String) key, optional, context, false)
+                        : getByIndex(object, key, false, context, false);
+                context.xmlRead = value == null || value == Terms.UNDEFINED ? XML_NULL : null;
+                return value;
+            }
+            context.xmlRead = found == null ? XML_NULL : found;
+            return found;
+        }
+        context.xmlRead = null;
+        if (from == GONE && !context.isStopped()) {
+            // nothing to read from, which is an error unless the key is a symbol: that error, and
+            // no other the evaluation ends in, says the path found nothing here
+            try {
+                Object value = byName ? getByName(object, (String) key, optional, context, false)
+                        : getByIndex(object, key, false, context, false);
+                context.xmlRead = XML_ABSENT;
+                return value;
+            } catch (RuntimeException e) {
+                context.xmlRead = new XmlGone(node, e);
+                throw e;
+            }
+        }
+        // the XML has no such step. It is absent from the XML when an element was asked for a
+        // name or a list for an index; anything else is JavaScript's to read, and leaves the path
+        boolean absent = object instanceof org.w3c.dom.Node || at instanceof Xml.ElementMap
+                || at instanceof List && Xml.index(key) >= 0;
+        Object value = byName ? getByName(object, (String) key, optional, context, false)
+                : getByIndex(object, key, false, context, false);
+        context.xmlRead = absent && (value == null || value == Terms.UNDEFINED) ? XML_ABSENT : null;
+        return value;
+    }
+
+    /** What {@code program} read out of XML, asked as its evaluation on {@code context} ends in {@code result}. */
+    static XmlRead xmlRead(Node program, CoreContext context, Object result) {
+        Object read = context.xmlRead;
+        if (read == null) {
+            return XmlRead.NONE;
+        }
+        Node top = onlyExpression(program);
+        if (top == null || !isMemberRead(top)) {
+            return XmlRead.NONE;
+        }
+        if (read == XML_NULL) {
+            return result == null || result == Terms.UNDEFINED ? XmlRead.EMPTY : XmlRead.NONE;
+        }
+        if (read == XML_ABSENT) {
+            return result == null || result == Terms.UNDEFINED ? XmlRead.ABSENT : XmlRead.NONE;
+        }
+        return read == result ? XmlRead.VALUE : XmlRead.NONE;
+    }
+
+    /**
+     * {@link #xmlRead} for an evaluation that ended in {@code thrown}. It read a path that found
+     * nothing only when what was thrown is the error of a member read stepping on from where the
+     * XML has nothing, and every read from the text down to that one is a member read.
+     */
+    static XmlRead xmlReadThrown(Node program, CoreContext context, Throwable thrown) {
+        if (!(context.xmlRead instanceof XmlGone gone)) {
+            return XmlRead.NONE;
+        }
+        Throwable cause = thrown;
+        for (int depth = 0; cause != gone.error; depth++) {
+            cause = cause.getCause();
+            if (cause == null || depth > 100) {
+                return XmlRead.NONE;
+            }
+        }
+        Node top = onlyExpression(program);
+        for (Node at = top; at != null && isMemberRead(at); at = at.getFirst()) {
+            if (at == gone.at) {
+                return XmlRead.ABSENT;
+            }
+        }
+        return XmlRead.NONE;
+    }
+
+    private static Node onlyExpression(Node program) {
+        if (program.type != NodeType.PROGRAM || program.size() != 2 || program.getFirst().type != NodeType.STATEMENT) {
+            return null;
+        }
+        Node list = program.getFirst().getFirst();
+        if (list.type != NodeType.EXPR_LIST || list.size() != 1 || list.getFirst().type != NodeType.EXPR
+                || list.getFirst().size() != 1) {
+            return null;
+        }
+        return list.getFirst().getFirst();
     }
 
     // Unwraps PAREN_EXPR -> [(, EXPR_LIST[EXPR[<inner>]], )] to preserve the
@@ -920,6 +1115,7 @@ class PropertyAccess {
         if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
         Object index = Interpreter.eval(node.get(2), context);
         Object result = getByIndex(object, index, false, context, true);
+        clearXmlRead(context);
         context.callReceiver = object;
         return result;
     }

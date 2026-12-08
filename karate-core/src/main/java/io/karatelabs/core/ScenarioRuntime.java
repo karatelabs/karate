@@ -1523,6 +1523,11 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         return karate.engine.eval(expression);
     }
 
+    /** {@link #eval(String)}, telling {@code read} what the expression read out of XML. */
+    public Object eval(String expression, java.util.function.Consumer<io.karatelabs.js.XmlRead> read) {
+        return karate.engine.eval(expression, read);
+    }
+
     /**
      * Evaluate a JS expression with debug source information from a Gherkin step.
      * Creates an embedded Resource so the JS engine's debug points carry the

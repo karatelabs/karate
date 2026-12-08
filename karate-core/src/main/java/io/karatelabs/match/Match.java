@@ -93,6 +93,31 @@ public class Match {
         }
     }
 
+    /**
+     * A match whose actual value a path read out of XML.
+     *
+     * @param xml what the read left behind, which the value itself does not say; an actual value
+     *            that is itself an XML node needs none and takes the other {@code execute}
+     */
+    public static Result execute(Engine engine, MarkerPolicy policy, String rootPath, Type matchType, Object actual, Object expected, boolean matchEachEmptyAllowed, XmlActual xml) {
+        // an XPath that found nothing is null, except to the two markers that ask whether it is there
+        // and to script, which sees the one value this spelling of the XPath always handed it
+        Object read = xml.isMissing() ? missing(xml, expected) : actual;
+        // kept in memory: what was read is told apart by identity, which the disk store does not keep
+        try (Value actualValue = new Value(read, null, null, false); Value expectedValue = new Value(expected)) {
+            Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed, xml);
+            op.execute();
+            return op.getResult();
+        }
+    }
+
+    /** What an XPath that found nothing is to {@code expected}: {@code #notpresent} or null. */
+    static Object missing(XmlActual xml, Object expected) {
+        String asked = expected instanceof String marker && !marker.startsWith("##") ? Operation.validatorName(marker) : null;
+        boolean asksPresence = "present".equals(asked) || "notpresent".equals(asked);
+        return asksPresence || xml.isMissingAsNotPresent() && Operation.evaluatesScript(expected) ? "#notpresent" : null;
+    }
+
     public static Result execute(Engine engine, Type matchType, Object actual, Object expected, long memoryThreshold) {
         try (Value actualValue = new Value(actual, null, null, true, memoryThreshold);
              Value expectedValue = new Value(expected, null, null, true, memoryThreshold)) {

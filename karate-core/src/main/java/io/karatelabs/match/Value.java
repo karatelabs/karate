@@ -49,6 +49,8 @@ public class Value implements SimpleObject, AutoCloseable {
      */
     public static final long MEMORY_THRESHOLD = 10 * 1024 * 1024;
 
+    static long memoryThresholdInUse = MEMORY_THRESHOLD; // lowered only by a test, to spill what is small
+
     public enum Type {
         NULL,
         BOOLEAN,
@@ -75,11 +77,11 @@ public class Value implements SimpleObject, AutoCloseable {
     }
 
     Value(Object value, Context context, BiConsumer<Context, Result> onResult) {
-        this(value, context, onResult, true, MEMORY_THRESHOLD);
+        this(value, context, onResult, true, memoryThresholdInUse);
     }
 
     Value(Object value, Context context, BiConsumer<Context, Result> onResult, boolean checkLargeCollection) {
-        this(value, context, onResult, checkLargeCollection, MEMORY_THRESHOLD);
+        this(value, context, onResult, checkLargeCollection, memoryThresholdInUse);
     }
 
     Value(Object value, Context context, BiConsumer<Context, Result> onResult, boolean checkLargeCollection, long memoryThreshold) {
@@ -123,7 +125,7 @@ public class Value implements SimpleObject, AutoCloseable {
 
     private void checkAndCreateLargeStore(List<?> list) {
         long estimatedSize = DiskBackedList.estimateCollectionSize(list);
-        if (estimatedSize > memoryThreshold) {
+        if (estimatedSize > memoryThreshold && !holdsXml(list)) {
             try {
                 largeStore = DiskBackedList.create(list);
                 logger.debug("created disk-backed store for collection of estimated size {} bytes", estimatedSize);
@@ -131,6 +133,20 @@ public class Value implements SimpleObject, AutoCloseable {
                 logger.warn("failed to create disk-backed store, keeping in memory: {}", e.getMessage());
             }
         }
+    }
+
+    // the disk store keeps JSON, which is neither a node nor what a map read out of XML says of itself
+    private static boolean holdsXml(Object o) {
+        if (o instanceof Node || o instanceof Xml.ElementMap) {
+            return true;
+        }
+        Iterable<?> held = o instanceof Map<?, ?> map ? map.values() : o instanceof List<?> list ? list : List.of();
+        for (Object item : held) {
+            if (holdsXml(item)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean isBoolean() {
@@ -282,11 +298,36 @@ public class Value implements SimpleObject, AutoCloseable {
         }
     }
 
-    String getAsXmlString() {
-        if (type == Type.MAP) {
-            Node node = Xml.fromMap(getValue());
-            return Xml.toString(node);
-        } else {
+    /**
+     * A map at {@code at} is the children of the element named there, and is shown as that element,
+     * a child named {@code _} as a child: see {@link Xml#fromXmlObject}.
+     */
+    String getAsXmlString(MatchContext at) {
+        if (type != Type.MAP || this.<Map<String, Object>>getValue().isEmpty()) {
+            return getAsString();
+        }
+        try {
+            Map<String, Object> map = getValue();
+            String name = at.name;
+            Object content = map;
+            if (at.depth == 0 || name.isEmpty()) { // no element of its own: a document, or the children a path read
+                if (map.size() > 1 || map.values().iterator().next() instanceof List) {
+                    if (Xml.isWrapper(map)) {
+                        return getAsString();
+                    }
+                    StringBuilder children = new StringBuilder();
+                    Node all = Xml.fromXmlObject("children", map).getDocumentElement();
+                    for (Node child = all.getFirstChild(); child != null; child = child.getNextSibling()) {
+                        children.append(Xml.toString(child));
+                    }
+                    return children.toString();
+                }
+                Map.Entry<String, Object> root = map.entrySet().iterator().next();
+                name = root.getKey();
+                content = root.getValue();
+            }
+            return Xml.toString(Xml.fromXmlObject(name, content));
+        } catch (RuntimeException e) { // a prefix declared above the element does not serialize without it
             return getAsString();
         }
     }

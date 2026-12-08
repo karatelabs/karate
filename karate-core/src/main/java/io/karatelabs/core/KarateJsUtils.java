@@ -34,6 +34,7 @@ import io.karatelabs.output.LogContext;
 import org.slf4j.Logger;
 import io.karatelabs.js.JavaInvokable;
 import io.karatelabs.js.JavaCallable;
+import io.karatelabs.match.XmlActual;
 import org.w3c.dom.Node;
 
 import com.jayway.jsonpath.JsonPath;
@@ -76,6 +77,9 @@ public class KarateJsUtils {
 
     private static final Configuration jsonPathConfig = Configuration.defaultConfiguration()
             .addOptions(Option.SUPPRESS_EXCEPTIONS);
+
+    // for a path read from an XML node only: there a name may leave out its prefix
+    private static final Configuration xmlJsonPathConfig = Json.XML_AWARE.addOptions(Option.SUPPRESS_EXCEPTIONS);
 
     private KarateJsUtils() {
         // utility class
@@ -274,12 +278,12 @@ public class KarateJsUtils {
                 throw new RuntimeException("jsonPath() needs two arguments: object and path");
             }
             Object json = args[0];
+            String path = args[1].toString();
             if (json instanceof Node node) {
                 // v1 parity: an XML argument is converted to a Map first, otherwise jayway
                 // sees an opaque scalar and no path can match
-                json = Xml.toObject(node);
+                return JsonPath.using(xmlJsonPathConfig).parse(Xml.toObject(node)).read(path);
             }
-            String path = args[1].toString();
             return JsonPath.using(jsonPathConfig).parse(json).read(path);
         };
     }
@@ -582,7 +586,8 @@ public class KarateJsUtils {
             }
             Object obj = args[0];
             boolean removeNulls = args.length > 1 && Boolean.TRUE.equals(args[1]);
-            Object result = Json.of(obj).value();
+            // XML converts as the json keyword converts it: Json.of would answer its text
+            Object result = obj instanceof Node node ? Xml.toObject(node) : Json.of(obj).value();
             if (removeNulls) {
                 removeNullValues(result);
             }
@@ -717,6 +722,11 @@ public class KarateJsUtils {
      * Returns the appropriate type: String, Number, Node, or List of nodes.
      */
     static Object evalXmlPath(Node doc, String path, Map<String, String> namespaces) {
+        return evalXmlPath(doc, path, namespaces, null);
+    }
+
+    /** @param match non-null when the result is a match's actual value, which is told which texts are nil elements */
+    static Object evalXmlPath(Node doc, String path, Map<String, String> namespaces, XmlActual match) {
         org.w3c.dom.NodeList nodeList;
         try {
             nodeList = Xml.getNodeListByPath(doc, path, namespaces);
@@ -737,14 +747,19 @@ public class KarateJsUtils {
             return null; // Not present
         }
         if (count == 1) {
-            return nodeToValue(nodeList.item(0));
+            return nodeToValue(nodeList.item(0), match);
         }
         // Multiple nodes - return a list
         List<Object> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            list.add(nodeToValue(nodeList.item(i)));
+            list.add(nodeToValue(nodeList.item(i), match));
         }
         return list;
+    }
+
+    private static Object nodeToValue(Node node, XmlActual match) {
+        Object value = nodeToValue(node);
+        return match != null && value instanceof String text && Xml.isNil(node) ? match.nil(text) : value;
     }
 
     /**

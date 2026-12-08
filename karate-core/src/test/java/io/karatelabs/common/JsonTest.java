@@ -364,4 +364,21 @@ class JsonTest {
         assertTrue(e.getMessage().contains("must not be empty or blank"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void pathReadsAnXmlMapByTheKeysItHasNow() {
+        Map<String, Object> root = (Map<String, Object>) ((Map<String, Object>) Xml.toObject(Xml.toXmlDoc(
+                "<r xmlns:p=\"urn:p\"><p:x>3</p:x></r>"))).get("r");
+        Map<String, Object> part = (Map<String, Object>) root.get("_");
+        assertEquals("3", Json.readPath(part, "$.x"));
+        assertEquals("3", Json.readPath(root, "$.x"));
+        part.keySet().remove("p:x");
+        part.putAll(Map.of("q:x", "4"));
+        assertEquals("4", Json.readPath(part, "$.x"));
+        assertEquals(List.of("4"), Json.readPath(root, "$..x"));
+        // a map that only looks like one XML converts to is read by its own keys
+        Map<String, Object> json = new LinkedHashMap<>(Map.of("p:x", "3"));
+        assertThrows(com.jayway.jsonpath.PathNotFoundException.class, () -> Json.readPath(json, "$.x"));
+    }
+
 }

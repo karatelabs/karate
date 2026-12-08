@@ -562,12 +562,12 @@ class MatchTest {
                   expected: <a><b><c>2</c></b></a>
                 
                     /a | not equal | match failed for name: 'b' (MAP:MAP)
-                    actual: <b><c>1</c></b>
-                    expected: <b><c>2</c></b>
+                    actual: <a><b><c>1</c></b></a>
+                    expected: <a><b><c>2</c></b></a>
                 
                       /a/b | not equal | match failed for name: 'c' (MAP:MAP)
-                      actual: <c>1</c>
-                      expected: <c>2</c>
+                      actual: <b><c>1</c></b>
+                      expected: <b><c>2</c></b>
                 
                         /a/b/c | not equal (STRING:STRING)
                         actual: 1
