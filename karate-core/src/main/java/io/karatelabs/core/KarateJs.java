@@ -598,6 +598,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
             if (args.length == 1) {
                 if (args[0] instanceof Map<?, ?> bulk) {
                     for (Map.Entry<?, ?> e : bulk.entrySet()) {
+                        ScenarioRuntime.checkNotReserved(e.getKey() + "");
                         engine.put(e.getKey() + "", e.getValue());
                     }
                     return null;
@@ -608,6 +609,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
                 throw new RuntimeException("set() needs at least two arguments: name and value");
             }
             String name = args[0] + "";
+            ScenarioRuntime.checkNotReserved(name);
             if (args.length == 2) {
                 // Simple set: karate.set('name', value)
                 engine.put(name, args[1]);

@@ -1849,9 +1849,7 @@ public class StepExecutor {
         if (!StepUtils.isValidVariableName(name)) {
             throw new RuntimeException("invalid variable name: " + name);
         }
-        if ("karate".equals(name)) {
-            throw new RuntimeException("'karate' is a reserved name");
-        }
+        ScenarioRuntime.checkNotReserved(name);
     }
 
     /**

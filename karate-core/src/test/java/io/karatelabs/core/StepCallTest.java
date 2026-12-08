@@ -604,6 +604,30 @@ class StepCallTest {
     }
 
     @Test
+    void testBuiltInNamesCannotBeRedefinedAsVariables() throws Exception {
+        // read and karate must stay usable everywhere, so a variable may not take their name:
+        // the step fails with a clear message instead of the def silently going missing
+        for (String step : new String[]{
+                "* def read = 'value of read'",
+                "* def karate = 1",
+                "* karate.set('read', 1)",
+                "* karate.set({ read: 1 })"}) {
+            Path feature = tempDir.resolve("reserved.feature");
+            Files.writeString(feature, "Feature:\nScenario:\n" + step + "\n");
+            SuiteResult result = Runner.builder()
+                    .path(feature.toString())
+                    .workingDir(tempDir)
+                    .outputConsoleSummary(false)
+                    .outputHtmlReport(false)
+                    .backupOutputDir(false)
+                    .buildSuite().run();
+            assertFalse(result.isPassed(), step);
+            assertTrue(getFailureMessage(result).contains("is a reserved name"),
+                    step + ": " + getFailureMessage(result));
+        }
+    }
+
+    @Test
     void testArgVariableWithAssignment() throws Exception {
         // Tests that __arg is available even when call result is assigned to a variable
         // See https://github.com/karatelabs/karate/pull/1436

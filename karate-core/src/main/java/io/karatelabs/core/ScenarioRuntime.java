@@ -1660,7 +1660,22 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         return blankAdded ? sb.toString() : text;
     }
 
+    /**
+     * Built-ins a variable may not take the name of. They have to stay usable everywhere: a
+     * {@code def read} would shadow {@code read()} for the rest of the scenario and, were it
+     * returned from a call, overwrite the caller's {@code read} too. {@code driver} is left out
+     * on purpose: it is only bound for UI tests, and an API test may well name data "driver".
+     */
+    static final Set<String> RESERVED_VARIABLE_NAMES = Set.of("karate", "read");
+
+    static void checkNotReserved(String name) {
+        if (RESERVED_VARIABLE_NAMES.contains(name)) {
+            throw new RuntimeException("'" + name + "' is a reserved name: it is a built-in, use another variable name");
+        }
+    }
+
     public void setVariable(String name, Object value) {
+        checkNotReserved(name);
         assignedVariables.add(name);
         karate.engine.put(name, value);
     }
