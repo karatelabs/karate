@@ -1097,7 +1097,21 @@ catch-and-reject conversion (`AsyncSupport.isHostCancellation`). The optional
 drain cap (`Engine.setAsyncDrainTimeout`, off by default — cooperative interrupt
 stays the outer bound) throws `EngineTimeoutException`, deliberately a **subclass
 of `EngineInterruptedException`** so it inherits the existing "JS can't catch it,
-hosts pass it through unwrapped" routing with no second special case.
+hosts pass it through unwrapped" routing with no second special case. The
+optional wait cap (`Engine.setAsyncWaitTimeout`, off by default) throws the same
+exception once the pump has spent that long in total waiting for a job — a
+suspended async function, an armed timer, a Java stage in flight — and counts no
+time a job spends running. It trips only between jobs, when every activation is
+parked at an `await`, so its teardown joins them all and never poisons the
+engine.
+
+An embedder that must see or refuse the calls a script places to its own
+functions sets `Engine.setHostCallInterceptor`: a call written in the script, a
+promise reaction or timer callback, `Function.prototype.call` / `apply` / a bound
+function and `Reflect.apply` all reach a `JavaCallable` through
+`Interpreter.call`, so the interceptor sees a host exception before a
+`try/catch` or a promise in the script takes it. A host function a built-in
+invokes as its callback (`[1].forEach(hostFn)`) is called directly.
 
 ### Promise semantics
 
@@ -1196,9 +1210,12 @@ So an activation never contends with the pump for the lock: it runs at startup
 inside its caller's handshake and afterwards only inside its own resumption
 job, and the interleaving with promise chains and timers is the spec's, not a
 scheduler race. A top-level `await` pumps until the promise's own reaction has
-run, so it takes the same turn. A promise from an earlier eval belongs to a
-closed scope that queues no reactions; `await` follows it through the current
-scope the way it follows a Java future (`AsyncSupport.subscribe`).
+run, so it takes the same turn. A promise outlives the eval that made it: once
+that scope has closed, its jobs — a reaction attached to it, the flush when it
+settles — are queued on the scope of the eval running now (`JsPromise.scope()`),
+which drains them, so `p.then(...)` and `await p` on an earlier eval's promise
+behave as on one of this eval's. Another engine's promise is followed the way a
+Java future is (`AsyncSupport.subscribe`).
 
 *Cost, for future reference.* Every `await` is now a job plus two thread
 handoffs (pump → activation → pump). On the M1 Pro reference machine an
@@ -1214,8 +1231,9 @@ owns the pump, so thread-identity assumptions (`Engine.enter`,
 
 ### Accepted deviations
 
-1. `Engine.eval` blocks to quiescence by design; a far-future timer blocks it
-   (interrupt and the drain cap are the escape hatches).
+1. `Engine.eval` blocks to quiescence by design; a far-future timer, or an async
+   function awaiting a promise nothing settles, blocks it (interrupt, the drain
+   cap and the wait cap are the escape hatches).
 2. No async iterators — `for await` is rejected at parse time.
 
 > **Spec invariant.** Pinned by `JsAsyncAwaitTest` (19 cases — parse and call

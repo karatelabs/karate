@@ -748,7 +748,7 @@ class Interpreter {
                     callContext.thisObject = bindThisForCall(receiver, context, false);
                 }
                 callContext.event(EventType.CONTEXT_ENTER, node);
-                result = callable.call(callContext, args);
+                result = call(callable, callContext, args);
                 // Post-host-return fence: host code may have swallowed the
                 // interrupt, so re-test scope closure before anything else runs.
                 if (AsyncActivation.anyAsync) {
@@ -807,6 +807,16 @@ class Interpreter {
         return invokeAsConstructor(callable, args, new Node(NodeType.NEW_EXPR), context);
     }
 
+    /** A call JS places to a callable that is not a script function: a host function goes through the
+     *  engine's {@link HostCallInterceptor} when one is set. */
+    static Object call(JsCallable callable, Context context, Object[] args) {
+        if (context instanceof CoreContext cc && cc.root.hostCalls != null
+                && callable.isExternal() && callable instanceof JavaCallable fn) {
+            return cc.root.hostCalls.call(fn, context, args);
+        }
+        return callable.call(context, args);
+    }
+
     /**
      * JS → Java argument marshalling at the boundary, applied in place before
      * any external callable (Java method, Java constructor) sees the array:
@@ -861,7 +871,7 @@ class Interpreter {
             callContext.callInfo = new CallInfo(true, callable);
             callContext.thisObject = callable;
             callContext.event(EventType.CONTEXT_ENTER, node);
-            result = callable.call(callContext, args);
+            result = call(callable, callContext, args);
             if (AsyncActivation.anyAsync) {
                 AsyncSupport.hostReturnFence();
             }
@@ -949,7 +959,7 @@ class Interpreter {
             callContext = new CoreContext(context, node, args);
             callContext.thisObject = bindThisForCall(receiver, context, false);
             callContext.event(EventType.CONTEXT_ENTER, node);
-            result = callable.call(callContext, args);
+            result = call(callable, callContext, args);
             context.updateFrom(callContext);
         }
         return result;

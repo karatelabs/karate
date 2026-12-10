@@ -131,6 +131,23 @@ class ParserExceptionTest {
     }
 
     @Test
+    void testHyphenatedKeyHintTakesANumericSegment() {
+        Engine engine = new Engine();
+        assertHint(engine, "({X-2: 1})", "hint: line 1 col 3: quote the key: 'X-2'");
+        assertHint(engine, "h = { a: 1, x-2-b: 1 }", "hint: line 1 col 13: quote the key: 'x-2-b'");
+    }
+
+    @Test
+    void testHyphenatedKeyHintDoesNotFireOnAnArrayOrArgumentComma() {
+        Engine engine = new Engine();
+        assertNoAsiHint(engine, "({x: [0, a-b: 1]})");
+        assertNoAsiHint(engine, "x = [0, a-b: 1]");
+        assertNoAsiHint(engine, "({x: f(0, a-b: 1)})");
+        // the array's own object member still hints
+        assertHint(engine, "({x: [0, {a-b: 1}]})", "hint: line 1 col 11: quote the key: 'a-b'");
+    }
+
+    @Test
     void testHyphenatedKeyHintDoesNotFireOnSubtraction() {
         Engine engine = new Engine();
         assertNoAsiHint(engine, "x = { a: b - c d }");

@@ -295,6 +295,10 @@ final class AsyncActivation implements Runnable {
      * order, never racing the pump for the lock.
      */
     private void resume() {
+        if (!scope.isOpen()) {
+            // the awaited promise settled in a later eval: this activation ended with its own
+            return;
+        }
         segmentDone = false;
         driver = Thread.currentThread();
         int holds = engine.releaseJsLock();

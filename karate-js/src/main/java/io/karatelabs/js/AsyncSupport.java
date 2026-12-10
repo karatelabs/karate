@@ -161,7 +161,7 @@ final class AsyncSupport {
             ctx.thisObject = thisObject;
         }
         try {
-            Object value = fn.call(ctx, args);
+            Object value = Interpreter.call(fn, ctx, args);
             hostReturnFence();
             if (ctx.isError()) {
                 return new Completion(null, ctx.getErrorThrown(), true);
@@ -246,9 +246,9 @@ final class AsyncSupport {
             // `await 1` still yields to the jobs already queued
             promise = new JsPromise(engine, scope);
             promise.settle(false, value, null);
-        } else if (promise.scope != scope) {
-            // a promise from an earlier eval: its scope is closed and queues no
-            // reactions, so it is followed the way a Java future is
+        } else if (promise.scope() != scope) {
+            // another engine's promise queues its reactions there, so it is
+            // followed the way a Java future is
             promise = subscribe(engine, scope, promise.future());
         }
         AsyncActivation activation = AsyncActivation.current();
@@ -329,6 +329,7 @@ final class AsyncSupport {
 
     static void drain(Engine engine, AsyncScope scope) {
         long deadlineNanos = drainDeadline(engine);
+        WaitCap waitCap = WaitCap.of(engine);
         while (true) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new EngineInterruptedException();
@@ -342,7 +343,7 @@ final class AsyncSupport {
             if (deadlineNanos != 0 && System.nanoTime() > deadlineNanos) {
                 throw new EngineTimeoutException("async drain timed out");
             }
-            AsyncJob job = scope.takeJob(POLL_MILLIS);
+            AsyncJob job = waitCap == null ? scope.takeJob(POLL_MILLIS) : waitCap.takeJob(scope);
             if (job instanceof AsyncJob.Control control) {
                 // teardown is the pump owner's job, never the requesting
                 // activation's — it would be joining its own thread
@@ -360,11 +361,44 @@ final class AsyncSupport {
         return cap == null ? 0 : System.nanoTime() + cap.toNanos();
     }
 
+    /** The time one pump has spent waiting for a job, against {@code Engine.setAsyncWaitTimeout}.
+     *  It trips only between jobs, so every activation is then parked at an await. */
+    private static final class WaitCap {
+
+        private final long capNanos;
+        private long waitedNanos;
+
+        private WaitCap(long capNanos) {
+            this.capNanos = capNanos;
+        }
+
+        static WaitCap of(Engine engine) {
+            Duration cap = engine.asyncWaitTimeout();
+            return cap == null ? null : new WaitCap(cap.toNanos());
+        }
+
+        AsyncJob takeJob(AsyncScope scope) {
+            if (waitedNanos > capNanos) {
+                // spent: a job already queued still runs, another wait does not begin
+                AsyncJob ready = scope.takeJob(0);
+                if (ready == null && !scope.isQuiescent()) {
+                    throw new EngineTimeoutException("async wait timed out");
+                }
+                return ready;
+            }
+            long from = System.nanoTime();
+            AsyncJob job = scope.takeJob(POLL_MILLIS);
+            waitedNanos += System.nanoTime() - from;
+            return job;
+        }
+    }
+
     /** Top-level await: release jsLock and pump until the promise's own reaction
      *  has run — the continuation takes its turn in the job order, as an
      *  activation's does, rather than jumping the queue the moment it settles. */
     static Object pumpUntilSettled(Engine engine, AsyncScope scope, JsPromise promise) {
         long deadlineNanos = drainDeadline(engine);
+        WaitCap waitCap = WaitCap.of(engine);
         AtomicBoolean reacted = new AtomicBoolean();
         promise.addReaction((rejected, value) -> reacted.set(true));
         int holds = engine.releaseJsLock();
@@ -378,7 +412,7 @@ final class AsyncSupport {
             if (deadlineNanos != 0 && System.nanoTime() > deadlineNanos) {
                 throw new EngineTimeoutException("async drain timed out");
             }
-            AsyncJob job = scope.takeJob(POLL_MILLIS);
+            AsyncJob job = waitCap == null ? scope.takeJob(POLL_MILLIS) : waitCap.takeJob(scope);
             if (job instanceof AsyncJob.Control control) {
                 job.token.release();
                 throw new EngineInterruptedException(control.reason);
@@ -411,7 +445,7 @@ final class AsyncSupport {
             return;
         }
         if (value instanceof CompletionStage<?> stage) {
-            adopt(target, wrapStage(target.engine, target.scope, stage), retiring);
+            adopt(target, wrapStage(target.engine, target.scope(), stage), retiring);
             return;
         }
         if (value instanceof ObjectLike obj) {
@@ -501,7 +535,7 @@ final class AsyncSupport {
         });
         // a closed scope rejects the publication and releases only the old token —
         // the target stays pending, which is correct for a scope that is dying
-        target.scope.publishSuccessor(retiring, AsyncJob.one(job));
+        target.scope().publishSuccessor(retiring, AsyncJob.one(job));
     }
 
     /**
@@ -518,7 +552,7 @@ final class AsyncSupport {
             }
             return;
         }
-        target.scope.publish(new AsyncJob.Microtask("resolve", () -> {
+        target.scope().publish(new AsyncJob.Microtask("resolve", () -> {
             if (rejected) {
                 target.settle(true, value, null);
             } else {

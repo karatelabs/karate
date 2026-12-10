@@ -24,9 +24,10 @@
 package io.karatelabs.js;
 
 /**
- * The async drain cap expired: the eval's scope was still not quiescent when
- * {@code Engine.setAsyncDrainTimeout} ran out, so the scope was cancelled and
- * the eval abandoned.
+ * An async cap expired: the eval's scope was still not quiescent when
+ * {@code Engine.setAsyncDrainTimeout} ran out, or had waited for work longer
+ * than {@code Engine.setAsyncWaitTimeout} allows, so the scope was cancelled
+ * and the eval abandoned.
  * <p>
  * Distinct by type, but deliberately a subclass of
  * {@link EngineInterruptedException} because it belongs to the same

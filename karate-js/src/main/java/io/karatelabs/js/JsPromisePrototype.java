@@ -72,7 +72,7 @@ class JsPromisePrototype extends Prototype {
     }
 
     static JsPromise then(JsPromise self, JsCallable onFulfilled, JsCallable onRejected) {
-        JsPromise derived = new JsPromise(self.engine, self.scope);
+        JsPromise derived = new JsPromise(self.engine, self.scope());
         self.addReaction((rejected, value) -> {
             JsCallable handler = rejected ? onRejected : onFulfilled;
             if (handler == null) {
@@ -107,7 +107,7 @@ class JsPromisePrototype extends Prototype {
         if (onFinally == null) {
             return then(self, null, null);
         }
-        JsPromise derived = new JsPromise(self.engine, self.scope);
+        JsPromise derived = new JsPromise(self.engine, self.scope());
         self.addReaction((rejected, value) -> {
             AsyncSupport.Completion outcome =
                     AsyncSupport.invoke(self.engine, onFinally, new Object[0], null);
@@ -118,7 +118,7 @@ class JsPromisePrototype extends Prototype {
             // spec: the callback's result goes through `C.resolve(result).then(…)`,
             // so a promise (or thenable) returned by onFinally defers the original
             // settlement until it fulfils — and replaces it outright if it rejects
-            JsPromise awaited = new JsPromise(self.engine, self.scope);
+            JsPromise awaited = new JsPromise(self.engine, self.scope());
             AsyncSupport.resolveValue(awaited, outcome.value(), null);
             awaited.addReaction((finallyRejected, finallyValue) -> {
                 if (finallyRejected) {

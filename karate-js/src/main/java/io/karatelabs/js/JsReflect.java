@@ -119,7 +119,7 @@ class JsReflect extends JsObject {
         if (context instanceof CoreContext cc) {
             cc.thisObject = thisArg;
         }
-        return target.call(context, cArgs);
+        return Interpreter.call(target, context, cArgs);
     }
 
     private static Object[] listToArray(Object value) {

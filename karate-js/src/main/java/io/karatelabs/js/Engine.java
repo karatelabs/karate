@@ -155,6 +155,10 @@ public class Engine {
      *  outer bound. */
     private Duration asyncDrainTimeout;
 
+    /** Wait cap — null (default) lets the drain wait for outstanding work
+     *  without limit. */
+    private Duration asyncWaitTimeout;
+
     private boolean asyncRejectionWarnOnly;
 
     /** How long a scope teardown waits for each live activation to terminate
@@ -175,6 +179,10 @@ public class Engine {
         return asyncDrainTimeout;
     }
 
+    Duration asyncWaitTimeout() {
+        return asyncWaitTimeout;
+    }
+
     boolean asyncRejectionWarnOnly() {
         return asyncRejectionWarnOnly;
     }
@@ -187,6 +195,24 @@ public class Engine {
      */
     public void setAsyncDrainTimeout(Duration timeout) {
         this.asyncDrainTimeout = timeout;
+    }
+
+    /**
+     * How long in total {@code Engine.eval} may wait, with no job to run, for
+     * outstanding async work to produce one: an async function suspended at an
+     * {@code await}, an armed timer, a Java stage in flight. Time spent running
+     * jobs does not count. Past it the scope is cancelled and the eval throws
+     * {@link EngineTimeoutException}; every activation is parked at that point,
+     * so the teardown never poisons the engine. Off by default.
+     */
+    public void setAsyncWaitTimeout(Duration timeout) {
+        this.asyncWaitTimeout = timeout;
+    }
+
+    /** How long a scope teardown waits for each live activation to terminate
+     *  before the engine is poisoned. Five seconds by default. */
+    public void setAsyncTeardownTimeout(Duration timeout) {
+        this.asyncTeardownMillis = Math.max(timeout.toMillis(), 1);
     }
 
     /**
@@ -448,6 +474,11 @@ public class Engine {
 
     public void setExternalBridge(ExternalBridge bridge) {
         root.bridge = bridge;
+    }
+
+    /** Routes each call JS places to a host function through {@code interceptor}; null (the default) calls it directly. */
+    public void setHostCallInterceptor(HostCallInterceptor interceptor) {
+        root.hostCalls = interceptor;
     }
 
     public <T> void setDebugSupport(RunInterceptor<T> interceptor, DebugPointFactory<T> factory) {

@@ -48,7 +48,7 @@ import java.util.concurrent.TimeoutException;
 public class JsPromise extends JsObject {
 
     final Engine engine;
-    final AsyncScope scope;
+    private final AsyncScope scope;
 
     private final CompletableFuture<Object> cf = new CompletableFuture<>();
 
@@ -69,6 +69,16 @@ public class JsPromise extends JsObject {
         super(null, JsPromisePrototype.INSTANCE);
         this.engine = engine;
         this.scope = scope;
+    }
+
+    /** Where this promise's jobs are queued: the scope it was created in while that is open, else the
+     *  scope of the eval running now, which is what drains a reaction attached after the first closed. */
+    AsyncScope scope() {
+        if (scope.isOpen()) {
+            return scope;
+        }
+        AsyncScope current = engine.currentScope();
+        return current == null ? scope : current;
     }
 
     //=== settlement ===================================================================================================
@@ -125,7 +135,7 @@ public class JsPromise extends JsObject {
         if (AsyncSupport.onEngineThread(engine)) {
             flush(retiring);
         } else {
-            scope.publishSuccessor(retiring, AsyncJob.one(
+            scope().publishSuccessor(retiring, AsyncJob.one(
                     new AsyncJob.Microtask("settle", () -> flush(null))));
         }
     }
@@ -136,6 +146,7 @@ public class JsPromise extends JsObject {
         reactions = null;
         boolean rejected = isRejected();
         Object value = settledValue();
+        AsyncScope scope = scope();
         if (rejected) {
             scope.trackRejection(this);
         }
@@ -161,7 +172,7 @@ public class JsPromise extends JsObject {
     void addReaction(Reaction reaction) {
         rejectionHandled = true;
         if (cf.isDone()) {
-            scope.publish(reactionJob(reaction, isRejected(), settledValue()));
+            scope().publish(reactionJob(reaction, isRejected(), settledValue()));
             return;
         }
         if (reactions == null) {

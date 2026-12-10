@@ -23,14 +23,16 @@
  */
 package io.karatelabs.parser;
 
+import java.util.ArrayDeque;
 import java.util.List;
 
 /**
  * An unquoted object key spelled with hyphens ({@code { Content-Type: 'x' }}) lexes as a subtraction
  * and fails at the {@code -} or the {@code :}. The hint fires only when the hyphenated run sits in key
- * position (right after {@code {} or {@code ,}), is followed by {@code :}, and has no whitespace
- * between its tokens — so {@code a - b} in a value never matches. A failure past the first key can
- * backtrack to the object's {@code {}, so from there the object's span is scanned forward.
+ * position (right after {@code {}, or a {@code ,} whose enclosing bracket is a {@code {}), is followed
+ * by {@code :}, and has no whitespace between its tokens — so {@code a - b} in a value never matches.
+ * A segment is a word or a number ({@code X-2}). A failure past the first key can backtrack to the
+ * object's {@code {}, so from there the object's span is scanned forward.
  * <p>
  * Runs only while an error is being constructed.
  */
@@ -54,28 +56,47 @@ public class HyphenatedKeyHint {
         int limit = Math.max(0, i - MAX_LOOKBACK);
         for (; i >= limit; i--) {
             TokenType type = tokens.get(i).type;
-            if (type == TokenType.L_CURLY || type == TokenType.COMMA) {
+            if (type == TokenType.L_CURLY) {
                 return forKeyAfter(tokens, i, position);
             }
-            if (!isWord(type) && type != TokenType.MINUS && type != TokenType.COLON) {
+            if (type == TokenType.COMMA) {
+                return inCurly(tokens, i) ? forKeyAfter(tokens, i, position) : null;
+            }
+            if (!isSegment(type) && type != TokenType.MINUS && type != TokenType.COLON) {
                 return null;
             }
         }
         return null;
     }
 
+    /** Whether the bracket open at {@code at} is a {@code {}: a comma there separates members. */
+    private static boolean inCurly(List<Token> tokens, int at) {
+        int closed = 0;
+        for (int i = at - 1, limit = Math.max(0, at - MAX_LOOKAHEAD); i >= limit; i--) {
+            TokenType type = tokens.get(i).type;
+            if (type == TokenType.R_CURLY || type == TokenType.R_BRACKET || type == TokenType.R_PAREN) {
+                closed++;
+            } else if (isOpener(type) && closed-- == 0) {
+                return type == TokenType.L_CURLY;
+            }
+        }
+        return false;
+    }
+
     private static String forObjectAt(List<Token> tokens, int start) {
         int end = Math.min(tokens.size(), start + MAX_LOOKAHEAD);
-        int depth = 0;
+        ArrayDeque<TokenType> open = new ArrayDeque<>();
         for (int i = start; i < end; i++) {
             TokenType type = tokens.get(i).type;
-            if (type == TokenType.R_CURLY && --depth == 0) {
-                return null;
+            if (isOpener(type)) {
+                open.push(type);
+            } else if (type == TokenType.R_CURLY || type == TokenType.R_BRACKET || type == TokenType.R_PAREN) {
+                open.poll();
+                if (open.isEmpty()) {
+                    return null;
+                }
             }
-            if (type == TokenType.L_CURLY) {
-                depth++;
-            }
-            if (type == TokenType.L_CURLY || type == TokenType.COMMA) {
+            if (type == TokenType.L_CURLY || type == TokenType.COMMA && open.peek() == TokenType.L_CURLY) {
                 String hint = forKeyAfter(tokens, i, i);
                 if (hint != null) {
                     return hint;
@@ -87,14 +108,14 @@ public class HyphenatedKeyHint {
 
     private static String forKeyAfter(List<Token> tokens, int opener, int position) {
         int i = opener + 1;
-        if (i >= tokens.size() || !isWord(tokens.get(i).type)) {
+        if (i >= tokens.size() || !isSegment(tokens.get(i).type)) {
             return null;
         }
         Token first = tokens.get(i);
         Token last = first;
         StringBuilder key = new StringBuilder(first.getText());
         while (i + 2 < tokens.size() && tokens.get(i + 1).type == TokenType.MINUS
-                && isWord(tokens.get(i + 2).type)) {
+                && isSegment(tokens.get(i + 2).type)) {
             Token minus = tokens.get(i + 1);
             Token word = tokens.get(i + 2);
             if (!adjacent(last, minus) || !adjacent(minus, word)) {
@@ -112,8 +133,13 @@ public class HyphenatedKeyHint {
         return "hint: line " + (first.line + 1) + " col " + (first.col + 1) + ": quote the key: '" + key + "'";
     }
 
-    private static boolean isWord(TokenType type) {
-        return type == TokenType.IDENT || type.keyword;
+    private static boolean isSegment(TokenType type) {
+        return type == TokenType.IDENT || type.keyword || type == TokenType.NUMBER;
+    }
+
+    private static boolean isOpener(TokenType type) {
+        return type == TokenType.L_CURLY || type == TokenType.L_BRACKET || type == TokenType.L_PAREN
+                || type == TokenType.DOLLAR_L_CURLY;
     }
 
     private static boolean adjacent(Token a, Token b) {

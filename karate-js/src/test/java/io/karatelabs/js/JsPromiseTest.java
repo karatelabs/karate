@@ -909,6 +909,98 @@ class JsPromiseTest extends EvalBase {
         assertEquals("a,b:true", result);
     }
 
+    // ===== a promise from an earlier eval =====
+
+    @Test
+    void testReactionOnAnEarlierEvalsPromiseRunsInThisEval() {
+        engine = new Engine();
+        engine.eval("var p = Promise.resolve(1); var seen = []");
+        assertEquals(2, engine.eval("p.then(function (v) { seen.push(v); return v + 1 })"));
+        assertEquals(List.of(1), engine.eval("seen"));
+        assertEquals("1,x", engine.eval("var all = await Promise.all([p, 'x']); all.join(',')"));
+        assertEquals(1, engine.eval("async function f() { return await p }\nawait f()"));
+        engine.eval("var caught = Promise.reject(new Error('late')).catch(function (e) { return e.message })");
+        assertEquals("late!", engine.eval("caught.then(function (m) { return m + '!' })"));
+    }
+
+    @Test
+    void testAnEarlierEvalsPendingPromiseSettlesInThisEval() {
+        engine = new Engine();
+        engine.eval("var release; var seen = []; var p = new Promise(function (r) { release = r })");
+        engine.eval("p.then(function (v) { seen.push('then:' + v) })");
+        assertEquals(List.of(), engine.eval("seen"));
+        assertEquals("go", engine.eval("release('go'); await p"));
+        assertEquals(List.of("then:go"), engine.eval("seen"));
+    }
+
+    @Test
+    void testAwaitOfAnEarlierEvalsPendingPromiseCannotSettle() {
+        engine = new Engine();
+        engine.eval("var never = new Promise(function () {})");
+        EngineException e = assertThrows(EngineException.class, () -> engine.eval("await never"));
+        assertTrue(e.getMessage().contains("can never settle"), e.getMessage());
+    }
+
+    @Test
+    void testAnAsyncFunctionCutOffAtItsAwaitStaysEndedWhenThePromiseSettlesLater() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(60));
+        assertThrows(EngineTimeoutException.class, () -> engine.eval("var release; var seen = [];\n"
+                + "var p = new Promise(function (r) { release = r });\n"
+                + "p.then(function (v) { seen.push('then:' + v) });\n"
+                + "(async () => { await p; seen.push('resumed') })(); 0"));
+        assertEquals(1, engine.eval("release('go'); 1"));
+        assertEquals(List.of("then:go"), engine.eval("seen"));
+    }
+
+    // ===== the wait cap =====
+
+    @Test
+    void testWaitCapEndsAnEvalWhoseAwaitNeverSettles() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(60));
+        EngineTimeoutException e = assertThrows(EngineTimeoutException.class,
+                () -> engine.eval("var reached = 0;\n(async () => { await new Promise(() => {}); reached = 1 })(); 0"));
+        assertTrue(e.getMessage().contains("wait timed out"), e.getMessage());
+        // every activation was parked, so the teardown joined them all
+        assertEquals(false, engine.isPoisoned());
+        assertEquals(0, engine.eval("reached"));
+        assertEquals(3, engine.eval("await Promise.resolve(3)"));
+    }
+
+    @Test
+    void testWaitCapCountsWaitingNotRunning() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(150));
+        engine.put("work", (JavaInvokable) args -> {
+            try {
+                Thread.sleep(120);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return 1;
+        });
+        // 360 ms of host work inside resumed segments, next to no waiting
+        assertEquals(3, engine.eval("async function f() { var n = 0; for (var i = 0; i < 3; i++) { await null; n += work() } return n }\nf()"));
+    }
+
+    @Test
+    void testWaitCapEndsAnIntervalThatIsNeverCleared() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(80));
+        assertThrows(EngineTimeoutException.class, () -> engine.eval("setInterval(function () {}, 5); 0"));
+        assertEquals(1, engine.eval("1"));
+    }
+
+    @Test
+    void testWaitCapEndsATopLevelAwaitOnAFarTimer() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(60));
+        assertThrows(EngineTimeoutException.class,
+                () -> engine.eval("try { await new Promise(function (r) { setTimeout(r, 30000) }) } catch (e) { 'caught' }"));
+        assertEquals(false, engine.isPoisoned());
+    }
+
     // ===== identity =====
 
     @Test

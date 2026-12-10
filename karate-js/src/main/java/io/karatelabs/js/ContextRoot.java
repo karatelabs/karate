@@ -95,6 +95,7 @@ class ContextRoot implements Context {
 
     ContextListener listener;
     ExternalBridge bridge;
+    HostCallInterceptor hostCalls;
     RunInterceptor<?> interceptor;
     DebugPointFactory<?> pointFactory;
 

@@ -122,7 +122,7 @@ class JsFunctionPrototype extends Prototype {
         if (context instanceof CoreContext cc) {
             cc.thisObject = bindForCall(callable, thisArgs.thisObject, cc);
         }
-        return callable.call(context, forwardArgs(callable, thisArgs.argArray()));
+        return Interpreter.call(callable, context, forwardArgs(callable, thisArgs.argArray()));
     }
 
     // forwarding paths bypass Interpreter.invokeCallable, so the boundary
@@ -160,7 +160,7 @@ class JsFunctionPrototype extends Prototype {
         if (context instanceof CoreContext cc) {
             cc.thisObject = bindForCall(callable, thisArgs.thisObject, cc);
         }
-        return callable.call(context, forwardArgs(callable, thisArgs.argArray()));
+        return Interpreter.call(callable, context, forwardArgs(callable, thisArgs.argArray()));
     }
 
     // Spec: Function.prototype.bind(thisArg, ...preBound) returns a new callable
@@ -200,7 +200,7 @@ class JsFunctionPrototype extends Prototype {
                 if (ctx instanceof CoreContext cc) {
                     cc.thisObject = boundThis;
                 }
-                return target.call(ctx, forwardArgs(target, all));
+                return Interpreter.call(target, ctx, forwardArgs(target, all));
             }
         };
         // Spec: bound function's name is "bound " + target.name
