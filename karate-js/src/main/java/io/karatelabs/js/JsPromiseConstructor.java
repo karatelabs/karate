@@ -48,6 +48,8 @@ class JsPromiseConstructor extends JsFunction {
         defineOwn("prototype", JsPromisePrototype.INSTANCE, PropertySlot.INTRINSIC);
         defineOwn("resolve", new JsBuiltinMethod("resolve", 1, resolveDelegate), METHOD_ATTRS);
         defineOwn("reject", new JsBuiltinMethod("reject", 1, (JsCallable) this::rejectStatic), METHOD_ATTRS);
+        defineOwn("try", new JsBuiltinMethod("try", 1, (JsCallable) this::tryStatic), METHOD_ATTRS);
+        defineOwn("withResolvers", new JsBuiltinMethod("withResolvers", 0, (JsCallable) this::withResolvers), METHOD_ATTRS);
         defineOwn("all", new JsBuiltinMethod("all", 1, (JsCallable) this::all), METHOD_ATTRS);
         defineOwn("allSettled", new JsBuiltinMethod("allSettled", 1, (JsCallable) this::allSettled), METHOD_ATTRS);
         defineOwn("race", new JsBuiltinMethod("race", 1, (JsCallable) this::race), METHOD_ATTRS);
@@ -93,24 +95,24 @@ class JsPromiseConstructor extends JsFunction {
         }
         JsPromise promise = newPromise(context);
         AtomicBoolean claimed = new AtomicBoolean();
-        JsCallable resolveFn = (ctx, a) -> {
-            if (claimed.compareAndSet(false, true)) {
-                AsyncSupport.settleFromCallback(promise, AsyncSupport.arg(a, 0), false);
-            }
-            return Terms.UNDEFINED;
-        };
-        JsCallable rejectFn = (ctx, a) -> {
-            if (claimed.compareAndSet(false, true)) {
-                AsyncSupport.settleFromCallback(promise, AsyncSupport.arg(a, 0), true);
-            }
-            return Terms.UNDEFINED;
-        };
+        JsCallable resolveFn = settler(promise, claimed, false);
+        JsCallable rejectFn = settler(promise, claimed, true);
         AsyncSupport.Completion outcome = AsyncSupport.invoke(
                 promise.engine, callable, new Object[]{resolveFn, rejectFn}, null);
         if (outcome.threw() && claimed.compareAndSet(false, true)) {
             promise.settle(true, outcome.reason(), null);
         }
         return promise;
+    }
+
+    /** One of a promise's two resolving functions: the first call of either, by {@code claimed}, settles it. */
+    private static JsCallable settler(JsPromise promise, AtomicBoolean claimed, boolean reject) {
+        return (ctx, a) -> {
+            if (claimed.compareAndSet(false, true)) {
+                AsyncSupport.settleFromCallback(promise, AsyncSupport.arg(a, 0), reject);
+            }
+            return Terms.UNDEFINED;
+        };
     }
 
     //=== statics ======================================================================================================
@@ -130,6 +132,43 @@ class JsPromiseConstructor extends JsFunction {
         JsPromise promise = newPromise(context);
         AsyncSupport.resolveValue(promise, value, null);
         return promise;
+    }
+
+    private static void requireConstructorThis(Context context, String method) {
+        if (!(context.getThisObject() instanceof JsCallable c) || !c.isConstructable()) {
+            throw JsErrorException.typeError("Promise." + method + " called on a value that is not a constructor");
+        }
+    }
+
+    /** ES2025 {@code Promise.try(fn, ...args)}: calls {@code fn} now; what it returns resolves
+     *  the promise and what it throws rejects it. */
+    private Object tryStatic(Context context, Object[] args) {
+        requireConstructorThis(context, "try");
+        JsPromise promise = newPromise(context);
+        if (!(AsyncSupport.arg(args, 0) instanceof JsCallable fn)) {
+            promise.settle(true, JsErrorException.typeError("Promise.try: the argument is not a function").payload, null);
+            return promise;
+        }
+        AsyncSupport.Completion outcome = AsyncSupport.invoke(promise.engine, fn,
+                java.util.Arrays.copyOfRange(args, 1, args.length), null);
+        if (outcome.threw()) {
+            promise.settle(true, outcome.reason(), null);
+        } else {
+            AsyncSupport.resolveValue(promise, outcome.value(), null);
+        }
+        return promise;
+    }
+
+    /** ES2024 {@code Promise.withResolvers()}: {@code { promise, resolve, reject }}. */
+    private Object withResolvers(Context context, Object[] args) {
+        requireConstructorThis(context, "withResolvers");
+        JsPromise promise = newPromise(context);
+        AtomicBoolean claimed = new AtomicBoolean();
+        JsObject result = new JsObject();
+        result.putMember("promise", promise);
+        result.putMember("resolve", settler(promise, claimed, false));
+        result.putMember("reject", settler(promise, claimed, true));
+        return result;
     }
 
     private Object rejectStatic(Context context, Object[] args) {

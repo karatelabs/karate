@@ -2163,4 +2163,168 @@ class SpecPinTest extends EvalBase {
         EngineException ex = assertThrows(EngineException.class, () -> eval("typeof null.x"));
         assertEquals("TypeError", ex.getJsErrorName());
     }
+
+    // ------------------------------------------------------------------ index arguments
+
+    @Test
+    void indexArgument_explicitUndefinedIsTheDefault() {
+        assertEquals("2,3", eval("[1, 2, 3].slice(1, undefined).join()"));
+        assertEquals("1,0,0", eval("[1, 2, 3].fill(0, 1, undefined).join()"));
+        assertEquals("2,3,3", eval("[1, 2, 3].copyWithin(0, 1, undefined).join()"));
+        assertEquals("bc", eval("'abc'.slice(1, undefined)"));
+        assertEquals(1, eval("[1, 2].at()"));
+    }
+
+    @Test
+    void indexArgument_objectConvertsThroughValueOf() {
+        String one = "({ valueOf() { return 1 } })";
+        assertEquals("bc", eval("'abc'.slice" + one));
+        assertEquals("b", eval("'abc'.charAt" + one));
+        assertEquals("abc", eval("'abc'.repeat" + one));
+        assertEquals("2,3", eval("[1, 2, 3].slice" + one + ".join()"));
+        assertEquals(2, eval("[1, 2, 3].at" + one));
+    }
+
+    @Test
+    void indexArgument_thatThrowsLeavesTheReceiverAlone() {
+        for (String call : new String[]{"fill(0, bad)", "splice(bad, 1)", "splice(0, bad)", "copyWithin(0, bad)"}) {
+            assertEquals("boom 1,2,3", eval("var bad = { valueOf() { throw new Error('boom') } }, a = [1, 2, 3], r; "
+                    + "try { a." + call + " } catch (e) { r = e.message } r + ' ' + a.join()"), call);
+        }
+        assertEquals("boom", eval("try { 'abc'.slice({ valueOf() { throw new Error('boom') } }) } catch (e) { e.message }"));
+    }
+
+    @Test
+    void arrayIncludes_honoursFromIndex() {
+        assertEquals("false,true,true", eval("[[1, 2].includes(1, 1), [1, 2].includes(2, -1), [1, 2].includes(1, -5)].join()"));
+    }
+
+    // ------------------------------------------------------------------ destructuring, names, literals
+
+    @Test
+    void objectPattern_readsAPrimitiveOrAnArrayLikeAnyPropertyRead() {
+        assertEquals("3a", eval("const { length, 0: first } = 'abc'; length + first"));
+        assertEquals("function", eval("const { toFixed } = 5; typeof toFixed"));
+        assertEquals("4", eval("(({ length }) => '' + length)('abcd')"));
+        assertEquals("null", eval("const { 0: x = 5 } = [null]; '' + x"));
+        assertEquals("5", eval("const { 1: x = 5 } = [null]; '' + x"));
+    }
+
+    @Test
+    void functionName_comesOnlyFromABindingWhoseExpressionIsTheFunction() {
+        assertEquals("a", eval("var a = () => 1; a.name"));
+        assertEquals("a", eval("var a = (function() { }); a.name"));
+        assertEquals("a", eval("var a; a = () => 1; a.name"));
+        assertEquals("a", eval("var a; a ??= () => 1; a.name"));
+        assertEquals("a", eval("a = () => 1; a.name"));
+        assertEquals("a", eval("var { a = () => 1 } = {}; a.name"));
+        assertEquals("a", eval("var [a = class { }] = []; a.name"));
+        assertEquals("m", eval("({ m() { } }).m.name"));
+        for (String script : new String[]{"var a = (0, () => 1)", "var fns = [() => 1]; var a = fns[0]",
+                "var fns = [() => 1]; let a; a = fns[0]", "var [a] = [() => 1]", "const a = (() => () => 1)()"}) {
+            assertEquals("", eval(script + "; a.name"), script);
+            assertEquals("", eval("(function() { " + script + "; return a.name })()"), script);
+        }
+        assertEquals("bound t", eval("Object.defineProperty(function() { }, 'name', { value: 't' }).bind().name"));
+    }
+
+    @Test
+    void objectLiteralMethod_resolvesSuper() {
+        assertEquals("p1c", eval("var p = { hi() { return 'p' + this.n } }; "
+                + "({ __proto__: p, n: 1, hi() { return super.hi() + 'c' } }).hi()"));
+        assertEquals(5, eval("var p = { get z() { return this.n } }, c = { n: 4, get z() { return super.z + 1 } }; "
+                + "Object.setPrototypeOf(c, p); c.z"));
+        assertEquals("P", eval("[...({ __proto__: { m() { return 'P' } }, *g() { yield super.m() } }).g()][0]"));
+    }
+
+    @Test
+    void taggedTemplate_undefinedTagIsATypeError() {
+        assertEquals("TypeError", eval("var o = {}; try { o.tag`x` } catch (e) { e.name }"));
+    }
+
+    @Test
+    void caseSelector_takesACommaExpression() {
+        assertEquals("y", eval("var r; switch (2) { case 1, 2: r = 'y'; break; default: r = 'n' } r"));
+    }
+
+    @Test
+    void booleanWrapper_convertsToItsValue() {
+        assertEquals("true false true", eval("String(new Boolean(true)) + ` ${new Boolean(false)} ` + [new Boolean(true)].join()"));
+    }
+
+    @Test
+    void emptyStatements_completeWithUndefined() {
+        for (String script : new String[]{"", "{ }", "if (false) { }", "for (; false;) { }", "while (false) { }",
+                "do { } while (false)", "switch (1) { }"}) {
+            assertEquals(true, eval("eval('" + script + "') === undefined"), script);
+        }
+    }
+
+    @Test
+    void promise_tryAndWithResolvers() {
+        assertEquals("3 boom late", eval("""
+                (async () => {
+                    const sum = await Promise.try((a, b) => a + b, 1, 2);
+                    let caught; try { await Promise.try(() => { throw new Error('boom') }) } catch (e) { caught = e.message }
+                    const { promise, resolve, reject } = Promise.withResolvers();
+                    setTimeout(() => { resolve('late'); reject('ignored') }, 1);
+                    return sum + ' ' + caught + ' ' + await promise;
+                })()"""));
+    }
+
+    @Test
+    void indexArgument_conversionMayShrinkTheArray() {
+        String shrink = "({ valueOf() { a.length = 0; return 0 } })";
+        assertEquals("2 false", eval("var a = [1, 2]; var r = a.slice" + shrink + "; r.length + ' ' + r.hasOwnProperty(0)"));
+        assertEquals("undefined", eval("var a = [1, 2]; typeof a.at" + shrink));
+        assertEquals(2, eval("var a = [1, 2]; a.with({ valueOf() { a.length = 0; return 0 } }, 5).length"));
+    }
+
+    @Test
+    void arraySearch_readsNothingBeforeFromIndexAndLengthOnce() {
+        String poisoned = "var a = [0, 2]; Object.defineProperty(a, '0', { get() { throw new Error('read') } }); ";
+        assertEquals(true, eval(poisoned + "a.includes(2, 1)"));
+        assertEquals(1, eval(poisoned + "a.indexOf(2, 1)"));
+        assertEquals(1, eval("var n = 0; [].includes.call({ get length() { n++; return 1 }, 0: 2 }, 2, 0); n"));
+    }
+
+    @Test
+    void stringPad_convertsTheFillerLastAndOnlyWhenPadding() {
+        assertEquals(1, eval("try { 'x'.padStart({ valueOf() { throw 1 } }, { toString() { throw 2 } }) } catch (e) { e }"));
+        assertEquals("xyz", eval("'xyz'.padEnd(1, { toString() { throw 2 } })"));
+    }
+
+    @Test
+    void objectPattern_keepsANullElementOfAHostList() {
+        Engine engine = new Engine();
+        engine.put("xs", java.util.Arrays.asList(null, 7));
+        assertEquals("null 7 5 2", engine.eval("const { 0: a = 5, 1: b = 5, 2: c = 5, length } = xs; a + ' ' + b + ' ' + c + ' ' + length"));
+    }
+
+    @Test
+    void promiseTry_rejectsForAnythingNotCallable() {
+        assertEquals("TypeError", eval("(async () => { try { await Promise.try(Symbol()) } catch (e) { return e.name } })()"));
+    }
+
+    @Test
+    void bind_readsTheTargetsNameThroughItsGetter() {
+        assertEquals("bound G", eval("Object.defineProperty(function() { }, 'name', { get() { return 'G' } }).bind().name"));
+        assertEquals(7, eval("try { Object.defineProperty(function() { }, 'name', { get() { throw 7 } }).bind() } catch (e) { e }"));
+    }
+
+    @Test
+    void iterator_nextIsReadOnce() {
+        assertEquals(1, eval("var reads = 0; var [a, b] = { [Symbol.iterator]() { return { "
+                + "get next() { reads++; return () => ({ value: 1, done: false }) } } } }; reads"));
+    }
+
+    @Test
+    void arrayAt_boundsByTheLengthBeforeConversionAndReadsAfterIt() {
+        assertEquals("undefined", eval("var a = [1]; typeof a.at({ valueOf() { a.push(2); return 1 } })"));
+        assertEquals("i", eval("var a = [1, 2], t = ''; Object.defineProperty(a, '1', { configurable: true, get() { t += 'g'; return 2 } }); "
+                + "a.at({ valueOf() { t += 'i'; a.length = 0; return 1 } }); t"));
+        assertEquals(true, eval("[1, null].at(1) === null"));
+        assertEquals(7, eval("var a = [1], at = a.at; Object.setPrototypeOf(a, { 0: 7 }); at.call(a, { valueOf() { a.length = 0; return 0 } })"));
+    }
+
 }

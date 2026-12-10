@@ -342,7 +342,8 @@ class JsFunctionNode extends JsFunction {
             functionContext.frame = table.newFrame();
             functionContext.frameTable = table;
         }
-        for (int i = 0; i < argCount; i++) {
+        // isStopped in the condition: a parameter that threw ends the parameter list
+        for (int i = 0; i < argCount && !functionContext.isStopped(); i++) {
             Node argNode = argNodes.get(i);
             Node first = argNode.getFirst();
             if (first.getFirstToken().type == TokenType.DOT_DOT_DOT) { // varargs
@@ -375,6 +376,9 @@ class JsFunctionNode extends JsFunction {
                     && argNode.get(1).token.type == TokenType.EQ
                     && argNode.get(2).type == NodeType.EXPR) {
                 argValue = Interpreter.eval(argNode.get(2), functionContext);
+                if (functionContext.isStopped()) {
+                    break; // no value to bind or destructure
+                }
                 fromDefault = Interpreter.isAnonymousFunctionDefinition(argNode.get(2));
             }
             if (first.type == NodeType.LIT_ARRAY || first.type == NodeType.LIT_OBJECT) {
@@ -395,6 +399,14 @@ class JsFunctionNode extends JsFunction {
                     functionContext.declare(argName, argValue, null, true, false);
                 }
             }
+        }
+        // A parameter default or pattern threw, or (in a constructor) a field initializer or the
+        // implicit super() before this: the body does not run.
+        if (functionContext.isStopped()) {
+            if (functionContext.isError()) {
+                parentContext.updateFrom(functionContext);
+            }
+            return Terms.UNDEFINED;
         }
         if (body.type == NodeType.BLOCK) {
             // after the parameters: a var named like one keeps the argument, and a

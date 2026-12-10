@@ -121,13 +121,13 @@ final class WithContext extends CoreContext {
     }
 
     @Override
-    void declare(String key, Object value, BindScope scope, boolean initialized) {
+    void declare(String key, Object value, BindScope scope, boolean initialized, boolean inferName) {
         if (scope != null) {
-            super.declare(key, value, scope, initialized);
+            super.declare(key, value, scope, initialized, inferName);
         } else if (binds(key)) {
             object.putMember(key, value, this, strict);
         } else {
-            parent.declare(key, value, null, initialized);
+            parent.declare(key, value, null, initialized, inferName);
         }
     }
 

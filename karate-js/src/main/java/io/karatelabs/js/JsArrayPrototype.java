@@ -313,6 +313,13 @@ class JsArrayPrototype extends Prototype {
         CoreContext cc = context instanceof CoreContext cx ? cx : null;
         ObjectLike target = toReceiver(context.getThisObject());
         int len = lengthOf(target, cc);
+        specIterate(target, len, ascending ? 0 : len - 1, ascending, skipAbsent, cc, visitor);
+    }
+
+    /** {@link #specIterate(Context, boolean, boolean, IndexVisitor)} from index {@code first} on, for a
+     *  receiver whose length has been read: the indices before it are not touched. */
+    private static void specIterate(ObjectLike target, int len, int first, boolean ascending, boolean skipAbsent,
+                                    CoreContext cc, IndexVisitor visitor) {
         // Fast path: plain JsArray (exact class — buffer-backed
         // {@link JsUint8Array} routes through the slow path so its
         // {@link JsArray#hasOwnIndexedSlot} override fires), no descriptors,
@@ -333,7 +340,7 @@ class JsArrayPrototype extends Prototype {
             // per step so OOR positions are treated as absent (HasProperty
             // false), matching the slow path.
             if (ascending) {
-                for (int k = 0; k < len; k++) {
+                for (int k = first; k < len; k++) {
                     Object v = k < list.size() ? list.get(k) : JsArray.HOLE;
                     if (v == JsArray.HOLE) {
                         if (skipAbsent) continue;
@@ -342,7 +349,7 @@ class JsArrayPrototype extends Prototype {
                     if (!visitor.visit(k, v)) return;
                 }
             } else {
-                for (int k = len - 1; k >= 0; k--) {
+                for (int k = first; k >= 0; k--) {
                     Object v = k < list.size() ? list.get(k) : JsArray.HOLE;
                     if (v == JsArray.HOLE) {
                         if (skipAbsent) continue;
@@ -354,11 +361,11 @@ class JsArrayPrototype extends Prototype {
             return;
         }
         if (ascending) {
-            for (int k = 0; k < len; k++) {
+            for (int k = first; k < len; k++) {
                 if (!visitOneSlow(target, k, skipAbsent, cc, visitor)) return;
             }
         } else {
-            for (int k = len - 1; k >= 0; k--) {
+            for (int k = first; k >= 0; k--) {
                 if (!visitOneSlow(target, k, skipAbsent, cc, visitor)) return;
             }
         }
@@ -405,6 +412,22 @@ class JsArrayPrototype extends Prototype {
         if (Double.isNaN(d) || d <= 0) return 0;
         if (d >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
         return (int) d;
+    }
+
+    /** Spec ToIntegerOrInfinity for an index argument, saturated to int: an object converts
+     *  through its valueOf / toString. One that throws leaves the error pending on the
+     *  context — a method that mutates its receiver checks before it does. */
+    private static int argInt(Object arg, Context context) {
+        if (arg instanceof Integer i) return i;
+        CoreContext cc = context instanceof CoreContext c ? c : null;
+        if (cc != null && cc.isError()) return 0; // an argument before this one threw
+        Number n = arg instanceof Number num ? num : Terms.toNumberCoerce(arg, cc);
+        return (int) n.doubleValue(); // NaN is 0
+    }
+
+    /** An optional index argument that was given: an explicit undefined is the default, as if omitted. */
+    private static boolean hasArg(Object[] args, int i) {
+        return args.length > i && args[i] != null && args[i] != Terms.UNDEFINED;
     }
 
     /** {@link #lengthOf} clamps a huge claimed length to Integer.MAX_VALUE;
@@ -730,8 +753,15 @@ class JsArrayPrototype extends Prototype {
         // undefined via Get's proto walk. SameValueZero comparison —
         // `[NaN].includes(NaN)` is true, `[1].includes('1')` is false.
         Object searchElement = args.length > 0 ? args[0] : Terms.UNDEFINED;
+        CoreContext cc = context instanceof CoreContext c ? c : null;
+        ObjectLike target = toReceiver(context.getThisObject());
+        int len = lengthOf(target, cc);
+        if (len == 0) return false;
+        int from = hasArg(args, 1) ? argInt(args[1], context) : 0;
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
+        if (from < 0) from = Math.max(len + from, 0);
         boolean[] found = {false};
-        specIterate(context, true, false, (k, v) -> {
+        specIterate(target, len, from, true, false, cc, (k, v) -> {
             if (Terms.eq(v, searchElement, true)) {
                 found[0] = true;
                 return false;
@@ -755,15 +785,14 @@ class JsArrayPrototype extends Prototype {
         int len = target == null ? 0 : lengthOf(target, cc);
         if (len == 0) return -1;
         int fromIndex = 0;
-        if (args.length > 1 && args[1] != null) {
-            fromIndex = Terms.objectToNumber(args[1]).intValue();
+        if (hasArg(args, 1)) {
+            fromIndex = argInt(args[1], context);
             if (fromIndex < 0) fromIndex = Math.max(len + fromIndex, 0);
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         if (fromIndex >= len) return -1;
         int[] result = {-1};
-        int from = fromIndex;
-        specIterate(context, true, true, (k, v) -> {
-            if (k < from) return true;
+        specIterate(target, len, fromIndex, true, true, cc, (k, v) -> {
             if (Terms.strictEq(v, searchElement)) {
                 result[0] = k;
                 return false;
@@ -779,13 +808,13 @@ class JsArrayPrototype extends Prototype {
         int start = 0;
         int end = size;
         if (args.length > 0 && args[0] != null) {
-            start = Terms.objectToNumber(args[0]).intValue();
+            start = argInt(args[0], context);
             if (start < 0) {
                 start = Math.max(size + start, 0);
             }
         }
-        if (args.length > 1 && args[1] != null) {
-            end = Terms.objectToNumber(args[1]).intValue();
+        if (hasArg(args, 1)) {
+            end = argInt(args[1], context);
             if (end < 0) {
                 end = Math.max(size + end, 0);
             }
@@ -794,7 +823,8 @@ class JsArrayPrototype extends Prototype {
         end = Math.min(end, size);
         List<Object> result = new ArrayList<>();
         for (int i = start; i < end; i++) {
-            result.add(thisArray.get(i));
+            // converting an argument can run user code that shrinks the array
+            result.add(i < thisArray.size() ? thisArray.get(i) : JsArray.HOLE);
         }
         return new JsArray(result);
     }
@@ -918,8 +948,7 @@ class JsArrayPrototype extends Prototype {
         int depth = 1;
         if (args.length > 0 && args[0] != Terms.UNDEFINED) {
             // ToIntegerOrInfinity: NaN is 0, and Infinity saturates — flat(Infinity) flattens fully
-            double d = Terms.objectToNumber(args[0]).doubleValue();
-            depth = Double.isNaN(d) ? 0 : (int) d;
+            depth = argInt(args[0], context);
         }
         List<Object> result = new ArrayList<>();
         flatten(thisArray, result, depth);
@@ -1035,13 +1064,14 @@ class JsArrayPrototype extends Prototype {
         int start = 0;
         int end = len;
         if (args.length > 1 && args[1] != null) {
-            int rel = Terms.objectToNumber(args[1]).intValue();
+            int rel = argInt(args[1], context);
             start = rel < 0 ? Math.max(len + rel, 0) : Math.min(rel, len);
         }
-        if (args.length > 2 && args[2] != null) {
-            int rel = Terms.objectToNumber(args[2]).intValue();
+        if (hasArg(args, 2)) {
+            int rel = argInt(args[2], context);
             end = rel < 0 ? Math.max(len + rel, 0) : Math.min(rel, len);
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         for (int k = start; k < end; k++) {
             specSet(target, String.valueOf(k), value, cc);
         }
@@ -1073,7 +1103,7 @@ class JsArrayPrototype extends Prototype {
         if (args.length == 0 || args[0] == null) {
             actualStart = 0;
         } else {
-            int relativeStart = Terms.objectToNumber(args[0]).intValue();
+            int relativeStart = argInt(args[0], context);
             actualStart = relativeStart < 0
                     ? Math.max(len + relativeStart, 0)
                     : Math.min(relativeStart, len);
@@ -1087,10 +1117,11 @@ class JsArrayPrototype extends Prototype {
             actualDeleteCount = len - actualStart;
             itemCount = 0;
         } else {
-            int dc = args[1] == null ? 0 : Terms.objectToNumber(args[1]).intValue();
+            int dc = args[1] == null ? 0 : argInt(args[1], context);
             actualDeleteCount = Math.min(Math.max(dc, 0), len - actualStart);
             itemCount = Math.max(args.length - 2, 0);
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         if (len == Integer.MAX_VALUE) {
             // possibly-huge receiver (lengthOf clamp marker): only then is the
             // extra observable length read for the 2^53 check justified
@@ -1206,7 +1237,7 @@ class JsArrayPrototype extends Prototype {
         if (args.length == 0 || args[0] == null) {
             actualStart = 0;
         } else {
-            int relativeStart = Terms.objectToNumber(args[0]).intValue();
+            int relativeStart = argInt(args[0], context);
             actualStart = relativeStart < 0
                     ? Math.max(len + relativeStart, 0)
                     : Math.min(relativeStart, len);
@@ -1220,10 +1251,11 @@ class JsArrayPrototype extends Prototype {
             actualSkipCount = len - actualStart;
             itemCount = 0;
         } else {
-            int sc = args[1] == null ? 0 : Terms.objectToNumber(args[1]).intValue();
+            int sc = args[1] == null ? 0 : argInt(args[1], context);
             actualSkipCount = Math.min(Math.max(sc, 0), len - actualStart);
             itemCount = Math.max(args.length - 2, 0);
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         int newLen = checkResultLength(len - actualSkipCount + itemCount);
         List<Object> result = new ArrayList<>(newLen);
         for (int i = 0; i < actualStart; i++) {
@@ -1338,18 +1370,15 @@ class JsArrayPrototype extends Prototype {
         if (len == 0) return -1;
         int fromIndex = len - 1;
         if (args.length > 1 && args[1] != null) {
-            Number n = Terms.objectToNumber(args[1]);
-            if (!Double.isNaN(n.doubleValue())) {
-                fromIndex = n.intValue();
-                if (fromIndex < 0) fromIndex = len + fromIndex;
-                else if (fromIndex >= len) fromIndex = len - 1;
-            }
+            // unlike the other index arguments, an explicit undefined is 0 here (step 4)
+            fromIndex = argInt(args[1], context);
+            if (fromIndex < 0) fromIndex = len + fromIndex;
+            else if (fromIndex >= len) fromIndex = len - 1;
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         if (fromIndex < 0) return -1;
         int[] result = {-1};
-        int from = fromIndex;
-        specIterate(context, false, true, (k, v) -> {
-            if (k > from) return true;
+        specIterate(target, len, fromIndex, false, true, cc, (k, v) -> {
             if (Terms.strictEq(v, searchElement)) {
                 result[0] = k;
                 return false;
@@ -1393,19 +1422,25 @@ class JsArrayPrototype extends Prototype {
     }
 
     private Object at(Context context, Object[] args) {
-        List<Object> thisArray = rawList(context);
-        int size = thisArray.size();
-        if (size == 0 || args.length == 0 || args[0] == null) {
-            return Terms.UNDEFINED;
-        }
-        int index = Terms.objectToNumber(args[0]).intValue();
+        CoreContext cc = context instanceof CoreContext c ? c : null;
+        ObjectLike target = toReceiver(context.getThisObject());
+        int len = lengthOf(target, cc);
+        int index = hasArg(args, 0) ? argInt(args[0], context) : 0;
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         if (index < 0) {
-            index = size + index;
+            index = len + index;
         }
-        if (index < 0 || index >= size) {
+        if (index < 0 || index >= len) {
             return Terms.UNDEFINED;
         }
-        return thisArray.get(index);
+        // read after the conversion, which can run user code that changes the array
+        if (target instanceof JsArray arr && !arr.hasAnyDescriptor()) {
+            List<Object> list = arr.toList();
+            if (index < list.size() && list.get(index) != JsArray.HOLE) {
+                return list.get(index);
+            }
+        } // an absent index may be inherited
+        return specGet(target, String.valueOf(index), cc);
     }
 
     private Object copyWithin(Context context, Object[] args) {
@@ -1427,19 +1462,20 @@ class JsArrayPrototype extends Prototype {
         if (cc != null && cc.isError()) return Terms.UNDEFINED;
         int to = 0;
         if (args.length > 0 && args[0] != null) {
-            int rel = Terms.objectToNumber(args[0]).intValue();
+            int rel = argInt(args[0], context);
             to = rel < 0 ? Math.max(len + rel, 0) : Math.min(rel, len);
         }
         int from = 0;
         if (args.length > 1 && args[1] != null) {
-            int rel = Terms.objectToNumber(args[1]).intValue();
+            int rel = argInt(args[1], context);
             from = rel < 0 ? Math.max(len + rel, 0) : Math.min(rel, len);
         }
         int finalEnd = len;
-        if (args.length > 2 && args[2] != null) {
-            int rel = Terms.objectToNumber(args[2]).intValue();
+        if (hasArg(args, 2)) {
+            int rel = argInt(args[2], context);
             finalEnd = rel < 0 ? Math.max(len + rel, 0) : Math.min(rel, len);
         }
+        if (cc != null && cc.isError()) return Terms.UNDEFINED;
         int count = Math.min(finalEnd - from, len - to);
         int direction;
         if (from < to && to < from + count) {
@@ -1532,7 +1568,7 @@ class JsArrayPrototype extends Prototype {
         if (size == 0 || args.length < 2) {
             return new JsArray(new ArrayList<>(thisArray));
         }
-        int index = Terms.objectToNumber(args[0]).intValue();
+        int index = argInt(args[0], context);
         if (index < 0) {
             index = size + index;
         }
@@ -1541,7 +1577,10 @@ class JsArrayPrototype extends Prototype {
         }
         Object value = args[1];
         // Create a copy of the original array
-        List<Object> result = new ArrayList<>(thisArray);
+        List<Object> result = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) { // a hole, or an index gone since `size` was read, is undefined
+            result.add(i < thisArray.size() ? JsArray.unwrapHole(thisArray.get(i)) : Terms.UNDEFINED);
+        }
         // Replace the value at the specified index
         result.set(index, value);
         return new JsArray(result);

@@ -2227,7 +2227,7 @@ public class JsParser extends BaseParser {
         if (!enter(NodeType.CASE_BLOCK, CASE)) {
             return false;
         }
-        expr(-1, true);
+        expr_list(true); // `case` takes an Expression, comma operator included
         consumeSoft(COLON);
         while (true) {
             if (peekIf(CASE) || peekIf(DEFAULT) || peekIf(R_CURLY) || peekIf(EOF)) {

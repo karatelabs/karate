@@ -1293,7 +1293,7 @@ class StepXmlJsonStyleTest {
         String[][] failing = {
                 {"doc['r'][trigger['late']]", "unhandled promise rejection: boom"},
                 {"doc['r'][trigger['bad']]", "boom"},
-                {"doc['r']['missing'][trigger['bad']]", "js failed"},
+                {"doc['r']['missing'][trigger['bad']]", "Error: boom"},
                 {"doc['r']['missing'][trigger['late']]", "js failed"},
                 {"doc['r'][reject('missing')]", "unhandled promise rejection: boom"},
                 {"doc.r[reject('missing')]", "unhandled promise rejection: boom"},
@@ -1301,12 +1301,12 @@ class StepXmlJsonStyleTest {
                 {"karate.get('doc').r[reject('missing')]", "unhandled promise rejection: boom"},
                 {"doc['r'][make()['bad']]", "boom"},
                 {"doc['r'][boom()]", "boom"},
-                {"doc['r']['missing'][boom()]", "js failed"},
-                {"doc['r']['missing'][make()['bad']]", "js failed"},
+                {"doc['r']['missing'][boom()]", "Error: boom"},
+                {"doc['r']['missing'][make()['bad']]", "Error: boom"},
                 {"doc['r']['missing'][reject('x')]", "js failed"},
-                {"karate.get('doc').r.missing[boom()]", "js failed"},
+                {"karate.get('doc').r.missing[boom()]", "Error: boom"},
                 {"karate.get('doc').r.missing[reject('x')]", "js failed"},
-                {"boom().r.missing", "js failed"},
+                {"boom().r.missing", "Error: boom"},
                 {"karate.get('data').r.missing.more", "js failed"}};
         for (String[] step : failing) {
             ScenarioRuntime run = run(namespaceAware, FAILING, "* match " + step[0] + " == '#notpresent'");

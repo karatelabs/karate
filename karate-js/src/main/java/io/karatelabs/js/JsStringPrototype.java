@@ -111,19 +111,25 @@ class JsStringPrototype extends Prototype {
         return Terms.toStringCoerce(arg, context instanceof CoreContext cc ? cc : null);
     }
 
-    // Spec ToIntegerOrInfinity-then-clamp helper for integer arguments. Wraps
-    // {@link Terms#objectToNumber} so booleans / strings / objects coerce per
-    // spec instead of failing the {@code (Number) args[k]} cast.
-    private static int argInt(Object[] args, int idx, int defaultValue) {
+    // Spec ToIntegerOrInfinity-then-clamp helper for integer arguments: an object
+    // converts through its valueOf / toString. One that throws leaves the error
+    // pending on the context, and whatever the method then returns is discarded.
+    private static int argInt(Object[] args, int idx, int defaultValue, Context context) {
         if (idx >= args.length) return defaultValue;
         Object arg = args[idx];
         if (arg == null || arg == Terms.UNDEFINED) return defaultValue;
-        Number n = Terms.objectToNumber(arg);
-        double d = n.doubleValue();
+        double d = argNumber(arg, context);
         if (Double.isNaN(d)) return 0;
         if (d > Integer.MAX_VALUE) return Integer.MAX_VALUE;
         if (d < Integer.MIN_VALUE) return Integer.MIN_VALUE;
         return (int) d;
+    }
+
+    private static double argNumber(Object arg, Context context) {
+        if (arg instanceof Number n) return n.doubleValue();
+        CoreContext cc = context instanceof CoreContext c ? c : null;
+        if (cc != null && cc.isError()) return Double.NaN; // an argument before this one threw
+        return Terms.toNumberCoerce(arg, cc).doubleValue();
     }
 
     // Instance methods
@@ -131,14 +137,14 @@ class JsStringPrototype extends Prototype {
     private Object indexOf(Context context, Object[] args) {
         String s = thisString(context, "indexOf");
         String search = argString(args, 0, context);
-        int from = argInt(args, 1, 0);
+        int from = argInt(args, 1, 0, context);
         return s.indexOf(search, from);
     }
 
     private Object startsWith(Context context, Object[] args) {
         String s = thisString(context, "startsWith");
         String search = argString(args, 0, context);
-        int from = argInt(args, 1, 0);
+        int from = argInt(args, 1, 0, context);
         return s.startsWith(search, from);
     }
 
@@ -245,7 +251,7 @@ class JsStringPrototype extends Prototype {
 
     private Object charAt(Context context, Object[] args) {
         String s = thisString(context, "charAt");
-        int index = argInt(args, 0, 0);
+        int index = argInt(args, 0, 0, context);
         if (index < 0 || index >= s.length()) {
             return "";
         }
@@ -254,7 +260,7 @@ class JsStringPrototype extends Prototype {
 
     private Object charCodeAt(Context context, Object[] args) {
         String s = thisString(context, "charCodeAt");
-        int index = argInt(args, 0, 0);
+        int index = argInt(args, 0, 0, context);
         if (index < 0 || index >= s.length()) {
             return Double.NaN;
         }
@@ -263,7 +269,7 @@ class JsStringPrototype extends Prototype {
 
     private Object codePointAt(Context context, Object[] args) {
         String s = thisString(context, "codePointAt");
-        int index = argInt(args, 0, 0);
+        int index = argInt(args, 0, 0, context);
         if (index < 0 || index >= s.length()) {
             return Terms.UNDEFINED;
         }
@@ -285,7 +291,7 @@ class JsStringPrototype extends Prototype {
         if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
             // spec clamps endPosition into [0, length] — a negative one is an
             // empty prefix, not a Java substring error
-            int endPosition = Math.max(0, Math.min(argInt(args, 1, s.length()), s.length()));
+            int endPosition = Math.max(0, Math.min(argInt(args, 1, s.length(), context), s.length()));
             return s.substring(0, endPosition).endsWith(search);
         }
         return s.endsWith(search);
@@ -294,7 +300,7 @@ class JsStringPrototype extends Prototype {
     private Object includes(Context context, Object[] args) {
         String s = thisString(context, "includes");
         String search = argString(args, 0, context);
-        int from = argInt(args, 1, 0);
+        int from = argInt(args, 1, 0, context);
         return s.indexOf(search, from) >= 0;
     }
 
@@ -302,7 +308,7 @@ class JsStringPrototype extends Prototype {
         String s = thisString(context, "lastIndexOf");
         String search = argString(args, 0, context);
         if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
-            int from = argInt(args, 1, s.length());
+            int from = argInt(args, 1, s.length(), context);
             return s.lastIndexOf(search, from);
         }
         return s.lastIndexOf(search);
@@ -310,12 +316,13 @@ class JsStringPrototype extends Prototype {
 
     private Object padEnd(Context context, Object[] args) {
         String s = thisString(context, "padEnd");
-        int targetLength = argInt(args, 0, 0);
-        String padString = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argString(args, 1, context) : " ";
-        if (padString.isEmpty()) {
+        int targetLength = argInt(args, 0, 0, context);
+        // before the filler converts: nothing to pad, or a length that threw
+        if (s.length() >= targetLength || context instanceof CoreContext cc && cc.isError()) {
             return s;
         }
-        if (s.length() >= targetLength) {
+        String padString = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argString(args, 1, context) : " ";
+        if (padString.isEmpty()) {
             return s;
         }
         int padLength = targetLength - s.length();
@@ -328,12 +335,13 @@ class JsStringPrototype extends Prototype {
 
     private Object padStart(Context context, Object[] args) {
         String s = thisString(context, "padStart");
-        int targetLength = argInt(args, 0, 0);
-        String padString = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argString(args, 1, context) : " ";
-        if (padString.isEmpty()) {
+        int targetLength = argInt(args, 0, 0, context);
+        // before the filler converts: nothing to pad, or a length that threw
+        if (s.length() >= targetLength || context instanceof CoreContext cc && cc.isError()) {
             return s;
         }
-        if (s.length() >= targetLength) {
+        String padString = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argString(args, 1, context) : " ";
+        if (padString.isEmpty()) {
             return s;
         }
         int padLength = targetLength - s.length();
@@ -351,7 +359,7 @@ class JsStringPrototype extends Prototype {
         // We only carry double precision through argInt; check the original
         // numeric for the -0 / +Infinity edge before clamping.
         if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) return "";
-        double d = Terms.objectToNumber(args[0]).doubleValue();
+        double d = argNumber(args[0], context);
         if (Double.isNaN(d)) return "";
         if (d < 0 || Double.isInfinite(d)) {
             throw JsErrorException.rangeError("Invalid count value: " + Terms.toStringCoerce(args[0], null));
@@ -362,8 +370,8 @@ class JsStringPrototype extends Prototype {
 
     private Object slice(Context context, Object[] args) {
         String s = thisString(context, "slice");
-        int beginIndex = argInt(args, 0, 0);
-        int endIndex = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argInt(args, 1, s.length()) : s.length();
+        int beginIndex = argInt(args, 0, 0, context);
+        int endIndex = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argInt(args, 1, s.length(), context) : s.length();
         // handle negative indices
         if (beginIndex < 0) beginIndex = Math.max(s.length() + beginIndex, 0);
         if (endIndex < 0) endIndex = Math.max(s.length() + endIndex, 0);
@@ -376,8 +384,8 @@ class JsStringPrototype extends Prototype {
 
     private Object substring(Context context, Object[] args) {
         String s = thisString(context, "substring");
-        int beginIndex = argInt(args, 0, 0);
-        int endIndex = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argInt(args, 1, s.length()) : s.length();
+        int beginIndex = argInt(args, 0, 0, context);
+        int endIndex = (args.length > 1 && args[1] != Terms.UNDEFINED) ? argInt(args, 1, s.length(), context) : s.length();
         // ensure indices within bounds
         beginIndex = Math.min(Math.max(beginIndex, 0), s.length());
         endIndex = Math.min(Math.max(endIndex, 0), s.length());
@@ -399,13 +407,13 @@ class JsStringPrototype extends Prototype {
     private Object substr(Context context, Object[] args) {
         String s = thisString(context, "substr");
         int len = s.length();
-        int start = argInt(args, 0, 0);
+        int start = argInt(args, 0, 0, context);
         if (start < 0) start = Math.max(len + start, 0);
         if (start >= len) return "";
         int defaultLength = len - start;
         int length;
         if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
-            length = argInt(args, 1, defaultLength);
+            length = argInt(args, 1, defaultLength, context);
         } else {
             length = defaultLength;
         }
@@ -681,7 +689,7 @@ class JsStringPrototype extends Prototype {
 
     private Object at(Context context, Object[] args) {
         String s = thisString(context, "at");
-        int index = argInt(args, 0, 0);
+        int index = argInt(args, 0, 0, context);
         if (index < 0) {
             index = s.length() + index;
         }

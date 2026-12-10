@@ -32,7 +32,12 @@ machinery's own TypeErrors — is **closed for `test/language/**`** — with one
 found 2026-08-16: argument expressions are *skipped* when the callee is
 not callable (`o.bar(foo())` throws TypeError without evaluating
 `foo()`; 5 FAILs). The poisoned-probe filter below misses it because
-those tests probe with a side-effect flag, not a thrown error. The
+those tests probe with a side-effect flag, not a thrown error. **A zero here
+is not proof**: test262 barely probes an operand that throws and is then
+*consumed* in the same expression (`f().x`, `f()()`, `var {x} = f()`,
+`[...f()]`), and all of those once lost the error with this slice at zero. Diff
+such expressions against Node instead. The rule and its seams are
+[JS_ENGINE.md § Abrupt completions](../docs/JS_ENGINE.md#abrupt-completions). The
 invariants are pinned by `SpecPinTest.assignment_* / compoundAssignment_* /
 iteration_* / iteratorClose_* / destructuring_* / superAssignment_*`,
 alongside
@@ -618,18 +623,18 @@ early-error validation) is advanced-pattern territory.
 
 | Slice | What's blocking it |
 |---|---|
-| `test/language/statements/for-of` | IteratorClose machinery is in place (`Interpreter.destructurePattern`/`evalForStmt` + `JsIterator.close`). Remaining: assignment-pattern target-eval-order (`[ obj[sideEffect()] ] of …` must evaluate the target reference before stepping the iterator — the `*thrw-close*` family, a rare spec corner); fn-name inference for `[x = (function(){})] of …`; negative-parse tightenings. |
+| `test/language/statements/for-of` | IteratorClose machinery is in place (`Interpreter.destructurePattern`/`evalForStmt` + `JsIterator.close`). Remaining: assignment-pattern target-eval-order (`[ obj[sideEffect()] ] of …` must evaluate the target reference before stepping the iterator — the `*thrw-close*` family, a rare spec corner); negative-parse tightenings. |
 | `test/language/expressions/object` | Computed-key / method-def tail. *(`__proto__` set/duplicate and the spread CopyDataProperties family shipped 2026-08-16.)* |
-| `test/language/expressions/assignment` | Corrected 2026-08-16: the "destructuring parse tail" attribution was wrong — `({[a]:b, ...rest} = vals)` parses fine. Residual: destructuring IteratorClose (`array-elem-trlg-iter-*-rtrn/thrw`, `array-rest-iter-rtrn-close`), a `dstr` early-error tail, fn-name inference on the LHS. |
-| `test/language/{statements,expressions}/function` + `arrow-function` | fn-name inference for `[x = (function(){})]`-style defaults; IteratorClose-on-throw; rest-element edges. |
+| `test/language/expressions/assignment` | Corrected 2026-08-16: the "destructuring parse tail" attribution was wrong — `({[a]:b, ...rest} = vals)` parses fine. Residual: destructuring IteratorClose (`array-elem-trlg-iter-*-rtrn/thrw`, `array-rest-iter-rtrn-close`), a `dstr` early-error tail. |
+| `test/language/{statements,expressions}/function` + `arrow-function` | IteratorClose-on-throw; rest-element edges; a parameter default does not see the TDZ of the parameters after it. |
 | `test/language/expressions/compound-assignment` | Strict-mode ReferenceError on undeclared LHS now fires under in-body `"use strict"` (the `onlyStrict`-flagged variants stay SKIP until the runner runs a strict pass). Corrected 2026-08-16: the `A5.*_T2/T3` family is **not** an Annex-B non-identifier-LHS issue — all 44 FAILs here (and ~90 suite-wide, incl. prefix/postfix inc/dec and `identifier-resolution`) were the **`with` statement**, now implemented (`WithContext`, JS_ENGINE.md § Lexical bindings); the `statements/with/` slice runs, its residue is `this` for a call resolved through the object and the `@@unscopables` get-count probes. |
-| `test/language/statements/{try,for,switch}` | Control-flow tail; abrupt-completion and empty-`for`-header semantics handle the headline cases. 2026-08-16 closed: optional-catch-binding+`finally`, `default`-in-any-position, shared CaseBlock environment. Residual in `for/`: loop completion-value `undefined`-vs-`null` (`head-init-*-check-empty-inc-empty-completion.js`) and `let` as a plain identifier in a for head (`head-lhs-let.js`, parser); in `switch/`: `scope-lex-open-case` (comma expression in a `case` selector — parser) + block-lexical generator / async declarations. |
+| `test/language/statements/{try,for,switch}` | Control-flow tail; abrupt-completion and empty-`for`-header semantics handle the headline cases. 2026-08-16 closed: optional-catch-binding+`finally`, `default`-in-any-position, shared CaseBlock environment. Residual: the completion value of a statement list does not carry past an empty statement or a `var` (`eval('1; var x = 2')` is 2), nor out of a `break` (spec UpdateEmpty); `let` as a plain identifier in a for head (`head-lhs-let.js`, parser); block-lexical generator / async declarations in `switch/`. |
 | `test/built-ins/Array/**` | `splice` / `concat` `Symbol.species` (Symbol-gated). |
 | `test/built-ins/RegExp/**` | Group-name early-error validation, `Symbol.{match,replace,search,split,matchAll}` protocol (Symbol-gated, conformance-only — everyday `str.replace(re,fn)` doesn't use it), lookbehind / unicode-property-escapes / `/v` flag (feature-gated). Null-arg Java leaks + one catastrophic-backtracking timeout in `exec`/`test` (P2). |
-| `test/built-ins/String/**` | `substring` / `lastIndexOf` / `charAt` ToInteger corners; parser-blocked; Symbol-gated tail. See [JS_ENGINE.md § Spec preamble at built-in entry points](../docs/JS_ENGINE.md#spec-preamble-at-built-in-entry-points). |
+| `test/built-ins/String/**` | Parser-blocked; Symbol-gated tail. See [JS_ENGINE.md § Spec preamble at built-in entry points](../docs/JS_ENGINE.md#spec-preamble-at-built-in-entry-points). |
 | `test/built-ins/Object/**` | Descriptor edges; `seal` (TypedArray-gated); Annex-B `arguments` aliasing. See [JS_ENGINE.md § Property attributes](../docs/JS_ENGINE.md#property-attributes). |
 | `test/built-ins/JSON/**` | *(Shipped: `parse` reviver, `stringify` `toJSON`, replacer-function holder-`this`, PropertyList at nested levels — `JsJson.serializeProperty` is now the single SerializeJSONProperty walk.)* Residual: non-finite numbers emit `NaN`/`Infinity` instead of `null`; a root that serializes to nothing (`undefined`, a function) returns the text `"undefined"`/`"null"` instead of the value `undefined`; accessor properties serialize as `null` instead of invoking the getter (`toMap` is a raw-value view); `-0`/`__proto__` parser tail. Calibration: run JSONTestSuite — see [JS_ENGINE.md § Future TODO Items](../docs/JS_ENGINE.md#2-future-todo-items). |
-| `test/built-ins/Promise/**` | Residual after the async landing: resolve-element-function property shape (`name`/`length`/extensible), some combinator ordering corners, `Promise.try`/`withResolvers` (unimplemented, left to FAIL). *(`flags: [async]` tests now run — doneprintHandle shipped 2026-08-16.)* |
+| `test/built-ins/Promise/**` | Residual after the async landing: resolve-element-function property shape (`name`/`length`/extensible), some combinator ordering corners, and statics ignoring a subclass `this` (`Promise.try.call(Sub, …)` makes a plain Promise). *(`flags: [async]` tests now run — doneprintHandle shipped 2026-08-16.)* |
 | `test/built-ins/Number/**` | `[object Number]` (Symbol-gated) + a literal-form parser edge. |
 | `test/built-ins/Date/**` | ISO format edges + invalid-date propagation. See [JS_ENGINE.md § Date](../docs/JS_ENGINE.md#date). |
 | `test/built-ins/Symbol/**` (parked) | Symbol primitive. Deprioritized — no real-world code uses it. Pick up after the language work. |

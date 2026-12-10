@@ -1706,4 +1706,28 @@ class StepJsTest {
         assertPassed(sr);
     }
 
+    // ========== an error thrown by a function whose result is read in the same expression ==========
+
+    @Test
+    void testErrorThrownByFunctionIsReportedWhenItsResultIsRead() {
+        for (String expression : new String[]{"f()", "f().x", "f()['x']", "f().x()", "f()()"}) {
+            ScenarioRuntime sr = run("""
+                * def f = function(){ throw new Error('boom') }
+                * def r = %s
+                """.formatted(expression));
+            assertFailedWith(sr, "boom");
+            assertFalse(sr.getResult().getFailureMessage().contains("TypeError"), expression);
+        }
+    }
+
+    @Test
+    void testKarateFailThroughFinallyIsReportedWhenItsResultIsRead() {
+        ScenarioRuntime sr = run("""
+            * def f = function(){ try { karate.fail('boom') } finally { karate.log('cleanup') } }
+            * def r = f().x
+            """);
+        assertFailedWith(sr, "boom");
+        assertFalse(sr.getResult().getFailureMessage().contains("TypeError"));
+    }
+
 }

@@ -41,6 +41,11 @@ public non-sealed class JsBoolean extends JsObject implements JsPrimitive {
     }
 
     @Override
+    public String toString() {
+        return Boolean.toString(value);
+    }
+
+    @Override
     public Object getJavaValue() {
         return value;
     }

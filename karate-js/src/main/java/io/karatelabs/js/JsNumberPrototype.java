@@ -57,7 +57,11 @@ class JsNumberPrototype extends Prototype {
             if (args[0] instanceof java.math.BigInteger) {
                 throw JsErrorException.typeError("Cannot convert a BigInt to a number");
             }
-            int radix = Terms.objectToNumber(args[0]).intValue();
+            CoreContext cc = context instanceof CoreContext c ? c : null;
+            int radix = Terms.toNumberCoerce(args[0], cc).intValue();
+            if (cc != null && cc.isError()) {
+                return Terms.UNDEFINED;
+            }
             if (radix < 2 || radix > 36) {
                 throw JsErrorException.rangeError("toString() radix argument must be between 2 and 36");
             }

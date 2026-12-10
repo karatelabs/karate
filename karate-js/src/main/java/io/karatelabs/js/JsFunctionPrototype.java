@@ -205,7 +205,9 @@ class JsFunctionPrototype extends Prototype {
         };
         // Spec: bound function's name is "bound " + target.name
         if (target instanceof JsFunction tf) {
-            bound.name = tf.name != null ? "bound " + tf.name : "bound";
+            // Get(target, "name"): a name given by defineProperty counts, and a getter that throws does
+            Object name = tf.getMember("name", tf, context instanceof CoreContext cc ? cc : null);
+            bound.name = "bound " + (name instanceof String n ? n : "");
             bound.length = Math.max(0, tf.length - preBound.length);
         } else {
             bound.name = "bound";

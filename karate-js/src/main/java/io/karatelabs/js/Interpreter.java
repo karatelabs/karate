@@ -183,25 +183,6 @@ class Interpreter {
         return list;
     }
 
-    /**
-     * The left operand of a binary expression — evaluate it first, then pass
-     * {@link #rhsOperand} as the second argument: Java's left-to-right argument evaluation
-     * keeps the operand order, and this pairing is the choke point for most operators.
-     */
-    private static Object lhsOperand(Node node, CoreContext context) {
-        return eval(node.get(0), context);
-    }
-
-    /**
-     * The right operand, evaluated <b>only if the left completed normally</b>. A left operand
-     * that threw used to have the right one evaluated anyway: the throw still surfaced, so the
-     * wrong answer was never visible, but the side effects of an expression that should never
-     * have run did happen. Same rule as an argument list.
-     */
-    private static Object rhsOperand(Node node, CoreContext context) {
-        return context.isError() ? Terms.UNDEFINED : eval(node.get(2), context);
-    }
-
     @SuppressWarnings("unchecked")
     static Object evalAssign(Node bindings, CoreContext context, BindScope bindScope, Object value, boolean initialized) {
         if (bindings.type == NodeType.LIT_ARRAY || bindings.type == NodeType.LIT_OBJECT) {
@@ -221,7 +202,7 @@ class Interpreter {
             List<Node> varNames = bindings.findChildren(IDENT);
             for (Node varName : varNames) {
                 String name = varName.getText();
-                context.declare(name, value, toScope(bindScope), initialized);
+                context.declare(name, value, toScope(bindScope), initialized, false);
                 if (context.root.listener != null) {
                     context.root.listener.onBind(BindEvent.declare(name, value, bindScope, context, bindings));
                 }
@@ -287,6 +268,9 @@ class Interpreter {
             // Pull through the unified iterator surface — IterUtils throws TypeError
             // for non-iterables (boolean, plain object without @@iterator, etc.).
             JsIterator iter = IterUtils.getIterator(source, context);
+            if (context.isStopped()) {
+                return;
+            }
             int last = pattern.size() - 1;
             // Per spec 13.15.5.3 / 8.5.2: when the pattern finishes with the iterator
             // not yet exhausted (no rest element, or a rest never reached), perform
@@ -303,7 +287,11 @@ class Interpreter {
                         while (iter.hasNext()) {
                             rest.list.add(iter.next());
                         }
-                        bindTarget(elem.get(1), context, bindScope, rest, initialized);
+                        // an iterator step that threw reads as exhausted: nothing to bind
+                        if (!context.isStopped()) {
+                            bindTarget(elem.get(1), context, bindScope, rest, initialized);
+                        }
+                        abrupt = context.isError();
                         break;
                     } else if (first.isToken() && first.token.type == COMMA) {
                         if (iter.hasNext()) iter.next();
@@ -315,10 +303,12 @@ class Interpreter {
                                 v = temp;
                             }
                         }
-                        bindTarget(first, context, bindScope, v, initialized);
+                        if (!context.isStopped()) { // as above
+                            bindTarget(first, context, bindScope, v, initialized);
+                        }
                     }
-                    if (context.isError()) { // cooperative throw mid-binding
-                        abrupt = true;
+                    if (context.isStopped()) { // cooperative throw mid-binding
+                        abrupt = context.isError();
                         break;
                     }
                 }
@@ -361,16 +351,29 @@ class Interpreter {
                 String key;
                 if (computed) {
                     Object keyValue = evalExpr(elem.get(1), context);
-                    if (context.isError()) { // cooperative throw in the key expression
+                    if (context.isStopped()) { // cooperative throw in the key expression
                         return;
                     }
                     key = Terms.toStringCoerce(keyValue, context);
+                    if (context.isStopped()) { // cooperative throw in the key's toString
+                        return;
+                    }
                 } else {
                     key = keyTokenString(keyNode.token);
                 }
                 consumed.add(key);
                 Object v = Terms.UNDEFINED;
-                if (objSource != null) {
+                if (source instanceof List || source instanceof String
+                        || source instanceof Number || source instanceof Boolean) {
+                    // `{length} = 'abc'`, `{0: first} = list`: the ordinary property read, which
+                    // tells a null element from an absent one
+                    int index = source instanceof List ? JsArray.parseIndex(key) : -1;
+                    v = index >= 0 ? PropertyAccess.getByIndex(source, index, false, context, false)
+                            : PropertyAccess.getByName(source, key, false, context, false);
+                    if (context.isStopped()) {
+                        return;
+                    }
+                } else if (objSource != null) {
                     // The receiver+ctx read fires accessor getters (spec GetV) —
                     // the 1-arg getMember returns null for an AccessorSlot, which
                     // would silently swallow both the getter and anything it
@@ -404,13 +407,17 @@ class Interpreter {
                     // shorthand with default {foo = default}
                     if (v == Terms.UNDEFINED) {
                         v = evalExpr(elem.get(2), context);
+                        if (context.isStopped()) { // nothing to bind
+                            return;
+                        }
+                        inferName(v, elem.get(2), keyNode);
                     }
                     bindLeaf(keyNode, key, context, bindScope, v, initialized);
                 } else {
                     // keyed: {foo: target} or {foo: target = default} or {[k]: target}
                     bindTarget(elem.get(afterKeyPos + 1), context, bindScope, v, initialized);
                 }
-                if (context.isError()) { // cooperative throw mid-binding (default expr / setter)
+                if (context.isStopped()) { // cooperative throw mid-binding (default expr / setter)
                     return;
                 }
             }
@@ -435,6 +442,12 @@ class Interpreter {
             node = node.getFirst();
             if (value == Terms.UNDEFINED) {
                 value = evalExpr(defaultNode, context);
+                if (context.isStopped()) { // nothing to bind, or to destructure further
+                    return;
+                }
+                if (node.type == NodeType.REF_EXPR || node.isToken()) {
+                    inferName(value, defaultNode, node);
+                }
             }
         }
         Node inner = node;
@@ -473,13 +486,10 @@ class Interpreter {
                                        BindScope bindScope, Object value, boolean initialized) {
         int slot = node.slot;
         if (slot >= 0 && context.frame != null && bindScope != null) {
-            if (value instanceof JsFunction fn && (fn.name == null || fn.name.isEmpty())) {
-                fn.name = name;
-            }
             context.frame[slot] = initialized ? value : SlotTable.TDZ;
             return;
         }
-        context.declare(name, value, toScope(bindScope), initialized);
+        context.declare(name, value, toScope(bindScope), initialized, false);
     }
 
     private static Object evalBlock(Node node, CoreContext context) {
@@ -492,7 +502,7 @@ class Interpreter {
         // drop any property assignments made on the hoisted function (e.g.
         // foo.prototype = X before function foo(){}); the loop below skips them.
         hoistFunctionDeclarations(node, context);
-        Object blockResult = null;
+        Object blockResult = Terms.UNDEFINED;
         try {
             for (int i = 0, n = node.size(); i < n; i++) {
                 Node child = node.get(i);
@@ -595,6 +605,9 @@ class Interpreter {
             Node child = node.get(i);
             if (child.type == NodeType.EXPR) {
                 result = eval(child, context);
+                if (context.isStopped()) { // `(f(), g())`: g does not run when f threw
+                    break;
+                }
             }
         }
         return result;
@@ -630,6 +643,8 @@ class Interpreter {
         }
         Object o = PropertyAccess.getCallable(node, context);
         Object receiver = context.callReceiver; // consume immediately (see field contract)
+        // a callee that completed abruptly is not a value to call, or to say is not a function
+        if (context.isStopped()) return Terms.UNDEFINED;
         if (o == PropertyAccess.SHORT_CIRCUITED) return PropertyAccess.SHORT_CIRCUITED;
         // A Java type reached by value rather than by name (`new (Java.type('x'))()`,
         // `new (cond ? A : B)()`) arrives as the raw ExternalAccess; the named paths
@@ -648,6 +663,8 @@ class Interpreter {
     private static Object evalOptionalCall(Node node, CoreContext context) {
         Object o = PropertyAccess.getCallable(node.getFirst(), context);
         Object receiver = context.callReceiver; // consume immediately (see field contract)
+        // a callee that completed abruptly is not a value to call, or to say is not a function
+        if (context.isStopped()) return Terms.UNDEFINED;
         if (o == PropertyAccess.SHORT_CIRCUITED) return PropertyAccess.SHORT_CIRCUITED;
         if (o == null || o == Terms.UNDEFINED) return PropertyAccess.SHORT_CIRCUITED;
         Node callExpr = node.get(1); // FN_CALL_EXPR -> [?., (, FN_CALL_ARGS, )]
@@ -668,7 +685,7 @@ class Interpreter {
             Object[] args = evalCallArgs(fnArgsNode, context);
             // An argument that threw means there is no call to make. evalSuperCall already does
             // this; every other call site did not, so `f(mustSucceed())` invoked f anyway.
-            if (context.isError()) {
+            if (context.isStopped()) {
                 return Terms.UNDEFINED;
             }
             if (callable.isExternal()) {
@@ -768,7 +785,7 @@ class Interpreter {
         // construct the result with no args. (`new tag`x`()` parses as FN_CALL_EXPR
         // wrapping FN_TAGGED_TEMPLATE_EXPR and goes through the default path above.)
         Object callable = evalFnTaggedTemplate(operand, context);
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
         if (!(callable instanceof JsCallable c) || !c.isConstructable()) {
@@ -863,6 +880,12 @@ class Interpreter {
     private static Object evalFnTaggedTemplate(Node node, CoreContext context) {
         Node callableNode = node.get(0);
         Node tpl = node.get(1);
+        // §13.3.11.1: the tag evaluates before the substitutions
+        Object o = PropertyAccess.getCallable(callableNode, context);
+        Object receiver = context.callReceiver; // consume immediately (see field contract)
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
         // Walk LIT_TEMPLATE children to recover paired cooked/raw segments and
         // substitution expressions. For N expressions there are always N+1
         // string slots (possibly empty).
@@ -888,7 +911,7 @@ class Interpreter {
                 // BACKTICK, R_CURLY: ignore
             } else if (child.type == NodeType.EXPR) {
                 Object value = eval(child, context);
-                if (context.isError()) {
+                if (context.isStopped()) {
                     return Terms.UNDEFINED;
                 }
                 substitutions.add(value);
@@ -899,11 +922,6 @@ class Interpreter {
         raw.add(rawAccum.toString());
         cooked.putMember("raw", raw);
 
-        Object o = PropertyAccess.getCallable(callableNode, context);
-        Object receiver = context.callReceiver; // consume immediately (see field contract)
-        if (o == Terms.UNDEFINED) { // optional chaining
-            return o;
-        }
         if (!(o instanceof JsCallable callable)) {
             throw JsErrorException.notAFunction(callableNode);
         }
@@ -1106,7 +1124,7 @@ class Interpreter {
         }
         Node parent = node.getParent();
         if (parent != null && parent.type == NodeType.STATEMENT && result instanceof JsFunctionNode
-                && !context.isError()) {
+                && !context.isStopped()) {
             context.declare(className, result, BindScope.LET, true);
         }
         return result;
@@ -1125,7 +1143,7 @@ class Interpreter {
                 break;
             }
         }
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
         ObjectLike parentCtor = null;
@@ -1224,7 +1242,7 @@ class Interpreter {
                 Object keyValue = pn == null ? classMemberKeyValue(cm, context) : pn.name;
                 JsSymbol symKey = JsSymbol.keyedBy(keyValue);
                 String key = symKey != null ? symKey.toString() : (String) keyValue;
-                if (context.isError()) {
+                if (context.isStopped()) {
                     return Terms.UNDEFINED;
                 }
                 if (cm.isField) {
@@ -1308,7 +1326,7 @@ class Interpreter {
                     runStaticBlock(cm.staticBlock, ctor, context);
                 } else if (cm.isField && cm.isStatic) {
                     Object value = evalFieldInitializer(cm.initExpr, ctor, context);
-                    if (!context.isError()) {
+                    if (!context.isStopped()) {
                         if (cm.resolvedSymbol != null) {
                             ctor.defineOwnSymbol(cm.resolvedSymbol, value, PropertySlot.ATTRS_DEFAULT);
                         } else if (cm.privateName == null) {
@@ -1320,7 +1338,7 @@ class Interpreter {
                 } else {
                     continue;
                 }
-                if (context.isError()) {
+                if (context.isStopped()) {
                     return Terms.UNDEFINED;
                 }
             }
@@ -1370,6 +1388,9 @@ class Interpreter {
                     }
                 }
                 Object arg = eval(fnArgNode.get(1), context);
+                if (context.isStopped()) {
+                    break;
+                }
                 JsIterator iter = IterUtils.getIterator(arg, context);
                 while (iter.hasNext()) {
                     spill.add(iter.next());
@@ -1387,7 +1408,7 @@ class Interpreter {
             // with them, so a callee ran on the strength of an argument expression that had
             // already failed. The throw did surface afterwards, which is what made this invisible:
             // the exception was right and the side effects along the way were not.
-            if (context.isError()) {
+            if (context.isStopped()) {
                 break;
             }
         }
@@ -1405,7 +1426,7 @@ class Interpreter {
             throw JsErrorException.syntaxError("'super' keyword is only valid inside a class");
         }
         Object[] args = evalCallArgs(fnArgsNode, context);
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
         runSuperConstructor(active, context.thisObject, args, context);
@@ -1583,8 +1604,11 @@ class Interpreter {
 
     // Runs a class's public instance-field initializers on a fresh instance, in
     // declaration order. Base class: before the constructor body. Derived class:
-    // immediately after super() returns.
+    // immediately after super() returns, so not at all when it threw.
     static void runInstanceFieldInitializers(JsFunctionNode ctor, Object thisObj, CoreContext context) {
+        if (context.isStopped()) {
+            return;
+        }
         if (!(thisObj instanceof JsObject obj)) {
             // An `extends Array` instance is a JsArray (ObjectLike but not a
             // JsObject): public fields still apply via putMember; private
@@ -1757,7 +1781,7 @@ class Interpreter {
         context.event(EventType.CONTEXT_ENTER, node);
         instantiateLexicalScope(node, context);
         Node forBody = node.getLast();
-        Object forResult = null;
+        Object forResult = Terms.UNDEFINED;
         boolean enteredBodyScope = false;
         try {
             if (node.get(2).token.type == SEMI || node.get(3).token.type == SEMI) {
@@ -1868,6 +1892,9 @@ class Interpreter {
                         }
                         if (forAfter != null) {
                             eval(forAfter, context);
+                            if (context.isStopped()) { // the test must not run again
+                                break;
+                            }
                         }
                         for (int k = 0; k < loopVarNames.size(); k++) {
                             carry.set(k, context.get(loopVarNames.get(k)));
@@ -1966,7 +1993,9 @@ class Interpreter {
                 // §14.7.5.6 EnumerateObjectProperties.
                 // for-of takes the spec iteration protocol: GetIterator(value) — TypeError on
                 // null/undefined or any non-iterable, value-only enumeration.
-                if (in) {
+                if (context.isStopped()) {
+                    forResult = null; // the expression completed abruptly: there is nothing to iterate
+                } else if (in) {
                     int index = -1;
                     for (KeyValue kv : Terms.forInIterable(forObject, context)) {
                         checkInterrupted();
@@ -2039,14 +2068,15 @@ class Interpreter {
             if (enteredBodyScope) {
                 context.exitScope();
             }
+            // break was consumed by this loop — don't propagate to parent block
+            if (context.isBreaking() && targetsStatement(context, node)) {
+                context.reset();
+            }
+            // in the finally: an initializer that threw returns before the loop starts
+            context.event(EventType.CONTEXT_EXIT, node);
+            // Exit loop init scope
+            context.exitScope();
         }
-        // break was consumed by this loop — don't propagate to parent block
-        if (context.isBreaking() && targetsStatement(context, node)) {
-            context.reset();
-        }
-        context.event(EventType.CONTEXT_EXIT, node);
-        // Exit loop init scope
-        context.exitScope();
         return forResult;
     }
 
@@ -2080,7 +2110,7 @@ class Interpreter {
                     return eval(node.get(4), context);
                 }
                 if (node.size() <= 5) {
-                    return null;
+                    return Terms.UNDEFINED;
                 }
                 Node elseStmt = node.get(6);
                 next = elseIfLink(elseStmt, context);
@@ -2127,10 +2157,14 @@ class Interpreter {
 
     private static Object evalInstanceOfExpr(Node node, CoreContext context) {
         Object lhs = eval(node.get(0), context);
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
-        return Terms.instanceOf(lhs, eval(node.get(2), context));
+        Object rhs = eval(node.get(2), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        return Terms.instanceOf(lhs, rhs);
     }
 
     private static Object evalInExpr(Node node, CoreContext context) {
@@ -2138,14 +2172,15 @@ class Interpreter {
             // `#x in obj` — brand check; the only position a bare private name is
             // legal in (enforced at parse). No ToPropertyKey, no prototype walk.
             PrivateName pn = PrivateAccess.resolve(node.get(0).getText(), context);
-            return PrivateAccess.has(eval(node.get(2), context), pn);
+            Object target = eval(node.get(2), context);
+            return context.isStopped() ? Terms.UNDEFINED : PrivateAccess.has(target, pn);
         }
         Object lhs = eval(node.get(0), context);
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
         Object rhs = eval(node.get(2), context);
-        if (context.isError()) {
+        if (context.isStopped()) {
             return Terms.UNDEFINED;
         }
         return Terms.in(lhs, rhs, context);
@@ -2168,6 +2203,9 @@ class Interpreter {
                 // identifier (via node.getText()) and throw a misleading
                 // ReferenceError on anything other than a single name.
                 Object value = eval(elem.get(1), context);
+                if (context.isStopped()) {
+                    break;
+                }
                 JsIterator iter = IterUtils.getIterator(value, context);
                 while (iter.hasNext()) {
                     list.add(iter.next());
@@ -2179,7 +2217,7 @@ class Interpreter {
             }
             // An element that threw ends the literal — the later elements are not evaluated, and
             // their side effects do not happen. Same rule as an argument list.
-            if (context.isError()) {
+            if (context.isStopped()) {
                 break;
             }
         }
@@ -2202,6 +2240,9 @@ class Interpreter {
                     && elem.size() > 2
                     && accessorFnExprPosition(elem) > 1) {
                 evalAccessorElem(elem, keyNode.getText(), context, result);
+                if (context.isStopped()) { // the computed key threw
+                    break;
+                }
                 continue;
             }
             // ES2017 async method: `{ async m() {} }` — the same leading-modifier shape as
@@ -2235,6 +2276,9 @@ class Interpreter {
                 // §13.2.5.5 ToPropertyKey — a well-known symbol resolves to its
                 // engine key here rather than throwing the ToString TypeError
                 key = symKey != null ? null : Terms.toPropertyKey(keyValue, context);
+                if (context.isStopped()) { // the value after the key is not evaluated
+                    break;
+                }
             } else if (token == DOT_DOT_DOT) {
                 key = null; // spread has no key — handled below by spreadInto
             } else {
@@ -2247,7 +2291,14 @@ class Interpreter {
             } else if (elem.size() > afterKeyPos && elem.get(afterKeyPos).type == NodeType.FN_EXPR) {
                 // Shorthand method: {foo() {...}} or {[k]() {...}} — the synthetic
                 // FN_EXPR is the next child after the key structure.
-                putLiteralValue(result, key, symKey, evalFnExpr(elem.get(afterKeyPos), context));
+                Object method = evalFnExpr(elem.get(afterKeyPos), context);
+                if (method instanceof JsFunctionNode fn) {
+                    fn.homeObject = result; // `super.x` in the method reads from the literal's prototype
+                    if (key != null) {
+                        fn.name = key;
+                    }
+                }
+                putLiteralValue(result, key, symKey, method);
             } else if (!computed && elem.size() < 3) { // shorthand {foo}
                 result.put(key, context.get(key));
             } else if (JsParser.isProtoSetter(elem)) {
@@ -2263,17 +2314,29 @@ class Interpreter {
             }
             // A property whose key or value threw ends the literal, as for an array or an
             // argument list — the remaining properties are not evaluated.
-            if (context.isError()) {
+            if (context.isStopped()) {
                 break;
             }
         }
         return result;
     }
 
+    /**
+     * NamedEvaluation (§8.4.5): a function takes the name of the identifier it is bound to only
+     * when the expression bound <i>is</i> the function. {@code var f = fns[0]} names nothing: the
+     * function belongs to whoever made it.
+     */
+    static void inferName(Object value, Node valueNode, Node identifier) {
+        if (value instanceof JsFunction fn && (fn.name == null || fn.name.isEmpty())
+                && isAnonymousFunctionDefinition(valueNode)) {
+            fn.name = identifier.getText();
+        }
+    }
+
     /** §8.4.3 IsAnonymousFunctionDefinition: an unnamed function, arrow or class expression, through parentheses. */
     static boolean isAnonymousFunctionDefinition(Node node) {
         Node n = node;
-        while (n.type == NodeType.EXPR || n.type == NodeType.PAREN_EXPR) {
+        while (n.type == NodeType.EXPR || n.type == NodeType.PAREN_EXPR || n.type == NodeType.EXPR_LIST) {
             Node inner = null;
             for (int i = 0; i < n.size(); i++) {
                 if (!n.get(i).isToken()) {
@@ -2308,7 +2371,7 @@ class Interpreter {
      * ignored, and either way no own property is created.
      */
     private static void setLiteralPrototype(JsObject result, Object value, CoreContext context) {
-        if (context.isError()) {
+        if (context.isStopped()) {
             return;
         }
         if (value == null) {
@@ -2380,6 +2443,9 @@ class Interpreter {
         if (!(fn instanceof JsCallable callable)) {
             return; // defensive; evalFnExpr always returns a JsFunctionNode
         }
+        if (fn instanceof JsFunctionNode accessor) {
+            accessor.homeObject = target;
+        }
         // Merge with any existing accessor at this key — {get foo(){...},
         // set foo(v){...}} keeps both halves on the same AccessorSlot.
         // Object-literal accessors are non-writable per spec; use E|C only.
@@ -2405,7 +2471,7 @@ class Interpreter {
     private static String evalLitTemplate(Node node, CoreContext context) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0, n = node.size(); i < n; i++) {
-            if (context.isError()) {
+            if (context.isStopped()) {
                 return sb.toString();
             }
             Node child = node.get(i);
@@ -2413,7 +2479,7 @@ class Interpreter {
                 sb.append(unescapeString(child.token.getText()));
             } else if (child.type == NodeType.EXPR) {
                 Object value = eval(child, context);
-                if (context.isError()) {
+                if (context.isStopped()) {
                     return sb.toString();
                 }
                 sb.append(Terms.toStringCoerce(value, context));
@@ -2446,14 +2512,25 @@ class Interpreter {
         };
     }
 
+    // Binary operators: each operand is evaluated only if the one before it completed normally,
+    // and the operator (whose ToPrimitive can call user code, and which has errors of its own)
+    // is applied only if both did.
     private static Object evalLogicBitExpr(Node node, CoreContext context) {
+        Object lhs = eval(node.get(0), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        Object rhs = eval(node.get(2), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
         return switch (node.get(1).token.type) {
-            case AMP -> Terms.bitAnd(lhsOperand(node, context), rhsOperand(node, context), context);
-            case PIPE -> Terms.bitOr(lhsOperand(node, context), rhsOperand(node, context), context);
-            case CARET -> Terms.bitXor(lhsOperand(node, context), rhsOperand(node, context), context);
-            case GT_GT -> Terms.bitShiftRight(lhsOperand(node, context), rhsOperand(node, context), context);
-            case LT_LT -> Terms.bitShiftLeft(lhsOperand(node, context), rhsOperand(node, context), context);
-            case GT_GT_GT -> Terms.bitShiftRightUnsigned(lhsOperand(node, context), rhsOperand(node, context), context);
+            case AMP -> Terms.bitAnd(lhs, rhs, context);
+            case PIPE -> Terms.bitOr(lhs, rhs, context);
+            case CARET -> Terms.bitXor(lhs, rhs, context);
+            case GT_GT -> Terms.bitShiftRight(lhs, rhs, context);
+            case LT_LT -> Terms.bitShiftLeft(lhs, rhs, context);
+            case GT_GT_GT -> Terms.bitShiftRightUnsigned(lhs, rhs, context);
             default -> throw new RuntimeException("unexpected operator: " + node.get(1));
         };
     }
@@ -2542,21 +2619,46 @@ class Interpreter {
     }
 
     private static Object evalMathAddExpr(Node node, CoreContext context) {
+        Object lhs = eval(node.get(0), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        Object rhs = eval(node.get(2), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
         return switch (node.get(1).token.type) {
-            case PLUS -> {
-                Object lhs = eval(node.get(0), context);
-                yield context.isError() ? Terms.UNDEFINED : Terms.add(lhs, eval(node.get(2), context), context);
-            }
-            case MINUS -> Terms.min(lhsOperand(node, context), rhsOperand(node, context), context);
+            case PLUS -> Terms.add(lhs, rhs, context);
+            case MINUS -> Terms.min(lhs, rhs, context);
             default -> throw new RuntimeException("unexpected operator: " + node.get(1));
         };
     }
 
+    private static Object evalMathExpExpr(Node node, CoreContext context) {
+        Object lhs = eval(node.get(0), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        Object rhs = eval(node.get(2), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        return Terms.exp(lhs, rhs, context);
+    }
+
     private static Object evalMathMulExpr(Node node, CoreContext context) {
+        Object lhs = eval(node.get(0), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
+        Object rhs = eval(node.get(2), context);
+        if (context.isStopped()) {
+            return Terms.UNDEFINED;
+        }
         return switch (node.get(1).token.type) {
-            case STAR -> Terms.mul(lhsOperand(node, context), rhsOperand(node, context), context);
-            case SLASH -> Terms.div(lhsOperand(node, context), rhsOperand(node, context), context);
-            case PERCENT -> Terms.mod(lhsOperand(node, context), rhsOperand(node, context), context);
+            case STAR -> Terms.mul(lhs, rhs, context);
+            case SLASH -> Terms.div(lhs, rhs, context);
+            case PERCENT -> Terms.mod(lhs, rhs, context);
             default -> throw new RuntimeException("unexpected operator: " + node.get(1));
         };
     }
@@ -2640,9 +2742,9 @@ class Interpreter {
         // function when the script contains *only* declarations — a karate-js
         // convention so host code that loads a script consisting of just a
         // function definition can use the eval result directly.
-        Object progResult = null;
+        Object progResult = Terms.UNDEFINED;
         boolean anyNonDecl = false;
-        Object lastFnDecl = null;
+        Object lastFnDecl = Terms.UNDEFINED;
         for (int i = 0, n = node.size(); i < n; i++) {
             Node child = node.get(i);
             if (child.isEof()) {
@@ -2768,7 +2870,7 @@ class Interpreter {
             // it and complete the function normally. The throw then no longer exists anywhere: a
             // surrounding try/catch never fires, and the host-call boundary sees a clean return.
             // Leave the context in its error state and let the exit unwind carry it.
-            if (context.isError()) {
+            if (context.isStopped()) {
                 return value;
             }
             return context.stopAndReturn(value);
@@ -2787,7 +2889,7 @@ class Interpreter {
         }
         node = node.getFirst(); // go straight to relevant node
         if (node.token.type == SEMI) { // ignore empty statements
-            return null;
+            return Terms.UNDEFINED;
         }
         context.event(EventType.STATEMENT_ENTER, node);
 
@@ -2957,7 +3059,7 @@ class Interpreter {
         context.enterScope(ContextScope.BLOCK, node);
         context.event(EventType.CONTEXT_ENTER, node);
         instantiateLexicalScope(node, context);
-        Object result = null;
+        Object result = Terms.UNDEFINED;
         try {
             for (Node clause : clauses) {
                 hoistFunctionDeclarations(clause, context);
@@ -2985,7 +3087,7 @@ class Interpreter {
                 enterAt = defaultAt;
             }
             if (enterAt < 0) {
-                return null;
+                return Terms.UNDEFINED;
             }
             for (int i = enterAt; i < clauses.size(); i++) {
                 Node clause = clauses.get(i);
@@ -3014,7 +3116,7 @@ class Interpreter {
         // already on this context and is the real cause. Overwriting it with whatever the failed
         // expression evaluated to loses it — and that value is typically nothing at all, which is
         // how this surfaced as a bare NullPointerException rather than as a JS error.
-        if (context.isError()) {
+        if (context.isStopped()) {
             return result;
         }
         return context.stopAndThrowAuthored(result, node.getFirstToken().line + 1);
@@ -3326,19 +3428,20 @@ class Interpreter {
                 context.enterScope(ContextScope.CATCH, node);
                 context.event(EventType.CONTEXT_ENTER, node);
                 try {
-                    if (hasParam) {
-                        Node param = node.get(4);
-                        if (param.type == NodeType.LIT_ARRAY || param.type == NodeType.LIT_OBJECT) {
-                            // Destructuring CatchParameter (`catch ([a,b])` / `catch ({e})`).
-                            // BindScope.VAR → toScope null → each leaf declares with the same
-                            // current-scope semantics as the bare-ident context.put below.
-                            destructurePattern(param, context, BindScope.VAR, errorThrown, true);
-                        } else {
-                            context.put(param.getText(), errorThrown);
-                        }
-                    }
                     try {
-                        tryValue = eval(node.get(catchBlockAt), context);
+                        if (hasParam) {
+                            Node param = node.get(4);
+                            if (param.type == NodeType.LIT_ARRAY || param.type == NodeType.LIT_OBJECT) {
+                                // Destructuring CatchParameter (`catch ([a,b])` / `catch ({e})`).
+                                // BindScope.VAR → toScope null → each leaf declares with the same
+                                // current-scope semantics as the bare-ident context.put below.
+                                destructurePattern(param, context, BindScope.VAR, errorThrown, true);
+                            } else {
+                                context.put(param.getText(), errorThrown);
+                            }
+                        }
+                        // a catch parameter that threw while binding: the block does not run
+                        tryValue = context.isStopped() ? null : eval(node.get(catchBlockAt), context);
                     } catch (RuntimeException e) {
                         if (finallyBlock == null || e instanceof FlowControlSignal
                                 || e instanceof EngineInterruptedException) {
@@ -3463,7 +3566,15 @@ class Interpreter {
             boolean initialized;
             if (child.size() > 2) { // binding, EQ, expr
                 value = eval(child.get(2), context);
+                if (context.isStopped()) {
+                    // no value to bind: the binding keeps what it had, and a pattern has
+                    // nothing to destructure. The declarators after it do not run either.
+                    return Terms.UNDEFINED;
+                }
                 initialized = true;
+                if (binding.isToken()) {
+                    inferName(value, child.get(2), binding);
+                }
             } else if (bindScope == BindScope.VAR && binding.isToken()) {
                 // §14.3.2.1: no initializer, no write — the hoisted binding keeps its value
                 context.declareVar(binding.getText());
@@ -3477,6 +3588,9 @@ class Interpreter {
                 initialized = bindScope != BindScope.CONST;
             }
             evalAssign(binding, context, bindScope, value, initialized);
+            if (context.isStopped()) { // a pattern threw while binding
+                return Terms.UNDEFINED;
+            }
             lastValue = value;
         }
         return lastValue;
@@ -3511,7 +3625,7 @@ class Interpreter {
         context.event(EventType.CONTEXT_ENTER, node);
         Node whileBody = node.getLast();
         Node whileExpr = node.get(2);
-        Object whileResult = null;
+        Object whileResult = Terms.UNDEFINED;
         try {
             while (true) {
                 checkInterrupted();
@@ -3550,7 +3664,7 @@ class Interpreter {
         context.event(EventType.CONTEXT_ENTER, node);
         Node doBody = node.get(1);
         Node doExpr = node.get(4);
-        Object doResult = null;
+        Object doResult = Terms.UNDEFINED;
         try {
             while (true) {
                 checkInterrupted();
@@ -3610,7 +3724,7 @@ class Interpreter {
             case LOGIC_BIT_EXPR -> evalLogicBitExpr(node, context);
             case LOGIC_TERN_EXPR -> evalLogicTernExpr(node, context);
             case MATH_ADD_EXPR -> evalMathAddExpr(node, context);
-            case MATH_EXP_EXPR -> Terms.exp(lhsOperand(node, context), rhsOperand(node, context), context);
+            case MATH_EXP_EXPR -> evalMathExpExpr(node, context);
             case MATH_MUL_EXPR -> evalMathMulExpr(node, context);
             case MATH_POST_EXPR -> evalMathPostExpr(node, context);
             case MATH_PRE_EXPR -> evalMathPreExpr(node, context);

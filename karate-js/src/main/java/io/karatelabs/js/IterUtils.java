@@ -194,67 +194,86 @@ public class IterUtils {
      * {@link #iteratorFromCallable}.
      */
     private static JsIterator iteratorObjectWalker(ObjectLike iterObj, Context context) {
-        return new JsIterator() {
-            Object pending;
-            boolean fetched;
-            boolean done;
+        Object nextFn = readMember(iterObj, "next", context);
+        return isJsErrored(context) ? exhaustedIterator() : new StepIterator(iterObj, nextFn, context);
+    }
 
-            private void fetch() {
-                if (fetched || done) return;
-                Object nextFn = iterObj.getMember("next");
-                if (!(nextFn instanceof JsCallable nextCallable)) {
-                    throw JsErrorException.typeError("iterator.next is not a function");
-                }
-                Object step;
-                if (context instanceof CoreContext cc) {
-                    Object savedThis = cc.thisObject;
-                    cc.thisObject = iterObj;
-                    try {
-                        step = nextCallable.call(cc, EMPTY_ARGS);
-                    } finally {
-                        cc.thisObject = savedThis;
-                    }
-                } else {
-                    step = nextCallable.call(context, EMPTY_ARGS);
-                }
-                if (isJsErrored(context)) { done = true; return; }
-                if (!(step instanceof ObjectLike stepObj)) {
-                    throw JsErrorException.typeError("iterator result is not an object");
-                }
-                if (Terms.isTruthy(readMember(stepObj, "done", context))) {
-                    done = true;
-                    return;
-                }
-                if (isJsErrored(context)) { done = true; return; }
-                pending = readMember(stepObj, "value", context);
-                if (pending == null && !hasProperty(stepObj, "value")) {
-                    // A step result with no `value` member reads as undefined
-                    // (spec GetV) — the distinction matters downstream, where
-                    // a destructuring default fires on undefined but not null.
-                    pending = Terms.UNDEFINED;
-                }
-                if (isJsErrored(context)) { done = true; return; }
-                fetched = true;
-            }
+    /**
+     * Steps an iterator object through its {@code next} method, which is read once, when the
+     * iterator is acquired (spec GetIteratorDirect).
+     */
+    private static class StepIterator implements JsIterator {
 
-            @Override
-            public boolean hasNext() {
-                fetch();
-                return !done;
-            }
+        private final ObjectLike iterObj;
+        private final Object nextFn;
+        private final Context context;
+        private Object pending;
+        private boolean fetched;
+        boolean done;
 
-            @Override
-            public Object next() {
-                fetch();
-                if (done) {
-                    throw new NoSuchElementException();
-                }
-                fetched = false;
-                Object v = pending;
-                pending = null;
-                return v;
+        StepIterator(ObjectLike iterObj, Object nextFn, Context context) {
+            this.iterObj = iterObj;
+            this.nextFn = nextFn;
+            this.context = context;
+        }
+
+        private void fetch() {
+            if (fetched || done) return;
+            // Done unless the step succeeds. A `throw` inside next() or a getter of its result is
+            // pending on the context, so the loop unwinds as if exhausted and the error reaches its
+            // caller; an engine-raised error leaves from here. Either way the iterator itself
+            // failed, and close() must not call its return().
+            done = true;
+            if (!(nextFn instanceof JsCallable nextCallable)) {
+                throw JsErrorException.typeError("iterator.next is not a function");
             }
-        };
+            Object step;
+            if (context instanceof CoreContext cc) {
+                Object savedThis = cc.thisObject;
+                cc.thisObject = iterObj;
+                try {
+                    step = nextCallable.call(cc, EMPTY_ARGS);
+                } finally {
+                    cc.thisObject = savedThis;
+                }
+            } else {
+                step = nextCallable.call(context, EMPTY_ARGS);
+            }
+            if (isJsErrored(context)) return;
+            if (!(step instanceof ObjectLike stepObj)) {
+                throw JsErrorException.typeError("iterator result is not an object");
+            }
+            if (Terms.isTruthy(readMember(stepObj, "done", context)) || isJsErrored(context)) return;
+            Object value = readMember(stepObj, "value", context);
+            if (isJsErrored(context)) return;
+            if (value == null && !hasProperty(stepObj, "value")) {
+                // A step result with no `value` member reads as undefined
+                // (spec GetV) — the distinction matters downstream, where
+                // a destructuring default fires on undefined but not null.
+                value = Terms.UNDEFINED;
+            }
+            pending = value;
+            fetched = true;
+            done = false;
+        }
+
+        @Override
+        public boolean hasNext() {
+            fetch();
+            return !done;
+        }
+
+        @Override
+        public Object next() {
+            fetch();
+            if (done) {
+                throw new NoSuchElementException();
+            }
+            fetched = false;
+            Object v = pending;
+            pending = null;
+            return v;
+        }
     }
 
     /**
@@ -359,72 +378,11 @@ public class IterUtils {
         if (!(iter instanceof ObjectLike iterObj)) {
             throw JsErrorException.typeError("Result of the Symbol.iterator method is not an object");
         }
-        return new JsIterator() {
-            Object pending;
-            boolean fetched;
-            boolean done;
-
-            private void fetch() {
-                if (fetched || done) return;
-                Object nextFn = iterObj.getMember("next");
-                if (!(nextFn instanceof JsCallable nextCallable)) {
-                    throw JsErrorException.typeError("iterator.next is not a function");
-                }
-                Object step;
-                if (context instanceof CoreContext cc) {
-                    Object savedThis = cc.thisObject;
-                    cc.thisObject = iterObj;
-                    try {
-                        step = nextCallable.call(cc, EMPTY_ARGS);
-                    } finally {
-                        cc.thisObject = savedThis;
-                    }
-                } else {
-                    step = nextCallable.call(context, EMPTY_ARGS);
-                }
-                // Caller's `throw` inside next() / value-getter sets context.error rather
-                // than raising a Java exception (the engine uses cooperative stop-flags for
-                // JS-side flow control). Propagate by marking the iterator exhausted —
-                // the for-of / spread / Array.from loops then unwind, and the still-set
-                // context.error reaches their caller.
-                if (isJsErrored(context)) { done = true; return; }
-                if (!(step instanceof ObjectLike stepObj)) {
-                    throw JsErrorException.typeError("iterator result is not an object");
-                }
-                if (Terms.isTruthy(readMember(stepObj, "done", context))) {
-                    done = true;
-                    return;
-                }
-                if (isJsErrored(context)) { done = true; return; }
-                pending = readMember(stepObj, "value", context);
-                if (pending == null && !hasProperty(stepObj, "value")) {
-                    // A step result with no `value` member reads as undefined
-                    // (spec GetV) — the distinction matters downstream, where
-                    // a destructuring default fires on undefined but not null.
-                    pending = Terms.UNDEFINED;
-                }
-                if (isJsErrored(context)) { done = true; return; }
-                fetched = true;
-            }
-
-            @Override
-            public boolean hasNext() {
-                fetch();
-                return !done;
-            }
-
-            @Override
-            public Object next() {
-                fetch();
-                if (done) {
-                    throw new NoSuchElementException();
-                }
-                fetched = false;
-                Object v = pending;
-                pending = null;
-                return v;
-            }
-
+        Object nextFn = readMember(iterObj, "next", context);
+        if (isJsErrored(context)) {
+            return exhaustedIterator();
+        }
+        return new StepIterator(iterObj, nextFn, context) {
             @Override
             public void close(Context ctx, boolean dueToError) {
                 // [[done]] already true → IteratorClose is a no-op (spec 7.4.6 only
@@ -440,9 +398,12 @@ public class IterUtils {
                 // the original completion is a throw it wins, so on dueToError the
                 // parked error is restored and anything return() raises is discarded.
                 boolean hadError = isJsErrored(ctx);
-                Object savedError = hadError ? ((CoreContext) ctx).getErrorThrown() : null;
+                CoreContext errored = hadError ? (CoreContext) ctx : null;
+                Object savedError = hadError ? errored.getErrorThrown() : null;
+                boolean savedAuthored = hadError && errored.isErrorAuthored();
+                int savedAuthoredLine = hadError ? errored.getErrorAuthoredLine() : 0;
                 if (hadError) {
-                    ((CoreContext) ctx).reset();
+                    errored.reset();
                 }
                 try {
                     Object retFn = readMember(iterObj, "return", ctx);
@@ -476,9 +437,15 @@ public class IterUtils {
                     if (!dueToError && !(result instanceof ObjectLike)) {
                         throw JsErrorException.typeError("iterator 'return' result is not an object");
                     }
+                } catch (RuntimeException e) {
+                    // an engine-raised error in return(): discarded like a thrown one
+                    if (!dueToError || e instanceof FlowControlSignal || AsyncSupport.isHostCancellation(e)) {
+                        throw e;
+                    }
                 } finally {
-                    if (hadError) {
-                        ((CoreContext) ctx).stopAndThrow(savedError); // original completion wins
+                    if (hadError) { // original completion wins
+                        errored.restoreCompletion(ExitType.THROW, null, null, savedError,
+                                savedAuthored, savedAuthoredLine);
                     }
                 }
             }

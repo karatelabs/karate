@@ -354,6 +354,7 @@ class PropertyAccess {
                 // which is after the RHS has been evaluated.
                 Object value = Interpreter.eval(rhsNode, context);
                 if (context.isStopped()) yield value;
+                Interpreter.inferName(value, rhsNode, node);
                 // Same slot-or-name routing as set(): a scope-confined let/const
                 // is reachable only through its stamped slot — it has no byName
                 // entry, so a name-keyed update would miss it and fall through to
@@ -450,6 +451,7 @@ class PropertyAccess {
                     if (!shouldLogicalAssign(operator, oldValue)) yield oldValue;
                     Object newValue = Interpreter.eval(rhsNode, context);
                     if (context.isStopped()) yield null;
+                    Interpreter.inferName(newValue, rhsNode, node);
                     context.updateSlot(slot, newValue, trackingNode);
                     yield newValue;
                 }
@@ -517,6 +519,7 @@ class PropertyAccess {
         if (!shouldLogicalAssign(operator, oldValue)) return oldValue;
         Object newValue = Interpreter.eval(rhsNode, context);
         if (context.isStopped()) return null;
+        Interpreter.inferName(newValue, rhsNode, node);
         context.update(name, newValue, trackingNode);
         return newValue;
     }
@@ -756,6 +759,7 @@ class PropertyAccess {
                 // walk, and the brand check is what reports a foreign receiver.
                 PrivateName pn = PrivateAccess.resolve(keyNode.getText(), context);
                 Object receiver = Interpreter.eval(node.getFirst(), context);
+                if (context.isStopped()) return abruptRead(context);
                 clearXmlRead(context);
                 if (receiver == SHORT_CIRCUITED) return SHORT_CIRCUITED;
                 if (optional && (receiver == null || receiver == Terms.UNDEFINED)) return SHORT_CIRCUITED;
@@ -788,6 +792,7 @@ class PropertyAccess {
                     throw new RuntimeException("expression: " + node.getFirst().getText() + " - " + e.getMessage(), e);
                 }
             }
+            if (context.isStopped()) return abruptRead(context);
             from = takeXmlRead(node, object, context);
             // Propagate short-circuit from a deeper ?. step.
             if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
@@ -797,16 +802,19 @@ class PropertyAccess {
             optional = true;
             if (node.get(1).type == NodeType.REF_BRACKET_EXPR) {
                 object = Interpreter.eval(node.getFirst(), context);
+                if (context.isStopped()) return abruptRead(context);
                 from = takeXmlRead(node, object, context);
                 if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
                 // ?.[expr] fires here — index is not evaluated when short-circuiting.
                 if (object == null || object == Terms.UNDEFINED) return shortCircuited(from, context);
                 Object index = Interpreter.eval(node.get(1).get(2), context);
+                if (context.isStopped()) return abruptRead(context);
                 Object v = readStep(node, object, index, from, false, false, context, functionCall);
                 if (wantReceiver) context.callReceiver = object;
                 return v;
             } else {
                 object = Interpreter.eval(node.getFirst(), context);
+                if (context.isStopped()) return abruptRead(context);
                 clearXmlRead(context);
                 if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
                 name = null;
@@ -848,6 +856,7 @@ class PropertyAccess {
         if (node.getFirst().type == NodeType.SUPER_EXPR) {
             ObjectLike superProto = Interpreter.evalSuperBase(context);
             Object index = Interpreter.eval(node.get(2), context);
+            if (context.isStopped()) return abruptRead(context);
             if (superProto != null) {
                 index = computedKey(index, context);
                 if (context.isStopped()) return Terms.UNDEFINED;
@@ -866,9 +875,11 @@ class PropertyAccess {
             return result;
         }
         Object object = Interpreter.eval(node.getFirst(), context);
+        if (context.isStopped()) return abruptRead(context);
         int from = takeXmlRead(node, object, context);
         if (object == SHORT_CIRCUITED) return shortCircuited(from, context);
         Object index = Interpreter.eval(node.get(2), context);
+        if (context.isStopped()) return abruptRead(context);
         Object result = readStep(node, object, index, from, false, false, context, functionCall);
         // PROPERTY_GET: a value read (not a method-call receiver fetch). Guarded so the
         // Object[] is only built when a listener is attached (bracket reads are hot).
@@ -903,6 +914,17 @@ class PropertyAccess {
     private static boolean isMemberRead(Node node) {
         return node.type == NodeType.REF_BRACKET_EXPR
                 || node.type == NodeType.REF_DOT_EXPR && node.get(1).type != NodeType.FN_CALL_EXPR;
+    }
+
+    /**
+     * The result of a member read whose base or computed key completed abruptly: there is no
+     * value to read from. Going on would read a property of the null left in its place, and the
+     * TypeError for that would replace the pending error. The read-side twin of the null site
+     * {@link #resolveWriteSite} returns.
+     */
+    private static Object abruptRead(CoreContext context) {
+        clearXmlRead(context);
+        return Terms.UNDEFINED;
     }
 
     private static void clearXmlRead(CoreContext context) {
@@ -1098,6 +1120,7 @@ class PropertyAccess {
         if (node.getFirst().type == NodeType.SUPER_EXPR) {
             ObjectLike superProto = Interpreter.evalSuperBase(context);
             Object index = Interpreter.eval(node.get(2), context);
+            if (context.isStopped()) return abruptRead(context);
             if (superProto != null) {
                 index = computedKey(index, context);
                 if (context.isStopped()) return Terms.UNDEFINED;
@@ -1112,16 +1135,18 @@ class PropertyAccess {
             return result;
         }
         Object object = Interpreter.eval(node.getFirst(), context);
+        if (context.isStopped()) return abruptRead(context);
         if (object == SHORT_CIRCUITED) return SHORT_CIRCUITED;
         Object index = Interpreter.eval(node.get(2), context);
+        if (context.isStopped()) return abruptRead(context);
         Object result = getByIndex(object, index, false, context, true);
         clearXmlRead(context);
         context.callReceiver = object;
         return result;
     }
 
-    private static Object getByIndex(Object object, Object index, boolean optional,
-                                      CoreContext context, boolean functionCall) {
+    static Object getByIndex(Object object, Object index, boolean optional,
+                             CoreContext context, boolean functionCall) {
         JsSymbol sym = JsSymbol.keyedBy(index);
         if (sym != null) {
             // a minted symbol addresses the symbol store, never a string key
@@ -1172,8 +1197,8 @@ class PropertyAccess {
         return getByName(object, Terms.toPropertyKey(index), optional, context, functionCall);
     }
 
-    private static Object getByName(Object object, String name, boolean optional,
-                                     CoreContext context, boolean functionCall) {
+    static Object getByName(Object object, String name, boolean optional,
+                            CoreContext context, boolean functionCall) {
         return getByName(object, name, optional, context, functionCall, object);
     }
 

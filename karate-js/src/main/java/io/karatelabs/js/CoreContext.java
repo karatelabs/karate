@@ -608,9 +608,8 @@ class CoreContext implements Context {
 
     void declare(String key, Object value, BindScope scope, boolean initialized, boolean inferName) {
         if (inferName && value instanceof JsFunction fn && (fn.name == null || fn.name.isEmpty())) {
-            // ES6 name inference: assign `fn.name = key` only when the function is
-            // anonymous. Named function declarations (and references to them bound to
-            // other keys/parameters) must keep their original .name per spec.
+            // a function declaration, or a value the host binds. A function a script binds is
+            // named where the expression is at hand: Interpreter.inferName
             fn.name = key;
         }
         // Frame local: var-kind declares (params, var, fn hoisting, for-of
@@ -769,13 +768,6 @@ class CoreContext implements Context {
             s.withBase.putMember(key, value, this, strict);
             return;
         }
-        // NamedEvaluation (§13.15.2): when RHS is an anonymous function expression and
-        // LHS is an IdentifierRef, set fn.name from the identifier. Mirrors the
-        // declare-path hook above. Skipped for already-named functions so e.g.
-        // `g = someNamedFn` does not clobber the original name.
-        if (value instanceof JsFunction fn && (fn.name == null || fn.name.isEmpty())) {
-            fn.name = key;
-        }
         Object oldValue = s.value;
         // Unified write — works whether the Slot lives in this context's
         // bindings, in capturedBindings, in an outer context, or in root.
@@ -788,7 +780,7 @@ class CoreContext implements Context {
     }
 
     /** Slot analogue of the post-resolve half of {@link #update} — same TDZ
-     *  and const checks, same name inference, same BindEvent. A TDZ slot
+     *  and const checks, same BindEvent. A TDZ slot
      *  behaves like the store's uninitialized binding: the write throws (only
      *  the declaration, which writes the frame directly, initializes it).
      *  Callers must have checked the slot is not UNDECLARED. */
@@ -798,9 +790,6 @@ class CoreContext implements Context {
             throw SlotTable.tdzError(frameTable.names[idx]);
         } else if (frameTable.kinds[idx] == SlotTable.KIND_CONST) {
             throw JsErrorException.typeError("assignment to constant: " + frameTable.names[idx]);
-        }
-        if (value instanceof JsFunction fn && (fn.name == null || fn.name.isEmpty())) {
-            fn.name = frameTable.names[idx];
         }
         frame[idx] = value;
         if (root.listener != null) {

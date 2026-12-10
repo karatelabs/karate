@@ -849,22 +849,31 @@ When a Java host invokes a JS function **directly** — `someFunction.call(hostC
 
 Before this boundary existed, a direct `call(...)` silently swallowed the throw and returned normally — a latent bug for any host that drives a user-supplied JS function (e.g. a rule oracle that rejects an impossible input with `throw`).
 
-### Abrupt completions in control-flow tests
+### Abrupt completions
 
-**Errors propagate via `context.stopAndThrow`, not via Java
-exceptions** — every control-flow eval site that consumes a
-sub-expression result must check `context.isStopped()` before acting
-on it. `Interpreter.evalIfStmt` does so post-condition: if the test
-expression sets the stop signal, both branches are skipped so the
-surrounding `evalBlock` (which already checks `isStopped`) propagates
-up to the nearest `try` boundary. Without this guard the throw
-returns `undefined`, the truthy check reads it as falsy, and the
-else-branch runs silently before the throw is observed — eating the
-exception in inner contexts. Pinned in
-`SpecPinTest.ifConditionThrowPropagatesToCatch` /
-`…ThrowInOrChain_propagates`. **Same gap is open at `evalWhileStmt` /
-`evalDoWhileStmt` / `evalForStmt` / `evalSwitchStmt` / `evalTernary` /
-`evalLogicalExpr` — see TEST262.md "Abrupt-completion gap" TODO.**
+**A JS `throw` propagates via `context.stopAndThrow`, not via a Java
+exception**, so the `eval` of a sub-expression that threw returns normally,
+with `null` or `undefined` in place of a value. Every eval site that consumes
+a sub-expression's result must check `context.isStopped()` before acting on
+it: before evaluating the next operand, before binding, calling, reading from
+or iterating the value, and before raising an error of its own about it.
+Two things go wrong otherwise:
+
+- **The error is replaced.** `f().x` reads a property of the `null` left by
+  `f`, and the `TypeError` for that overwrites the pending error, in `catch`
+  as well as in the report. `f()()`, `var {x} = f()`, `[...f()]` and
+  `for (x of f())` each have a `TypeError` of their own to do it with.
+- **Something runs, or is written, that should not be.** An `else` branch
+  taken on a test that threw, a variable overwritten by `var v = f()`, field
+  initializers after a `super()` that threw.
+
+Check `isStopped()`, not `isError()`: `gen.return(v)` on a generator suspended
+inside an expression is a RETURN completion, and ends the expression the same
+way. Seams: `PropertyAccess.resolveWriteSite` (writes), `abruptRead` (reads),
+`Interpreter.evalFnCall` / `evalCallArgs` (calls), `bindTarget` / `evalVarStmt`
+(bindings), `JsFunctionNode.executeBody` (a parameter that threw: no body).
+Pinned in `AbruptCompletionShortCircuitTest`, and for control flow in
+`SpecPinTest.ifConditionThrowPropagatesToCatch` / `…ThrowInOrChain_propagates`.
 
 ### Exceptions that bypass JS catch
 
