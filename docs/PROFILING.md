@@ -233,6 +233,11 @@ The measurement protocol, results and open work are in [JS_PERF.md](./JS_PERF.md
 for a change to how a suite parses or evaluates JS: step text in one, files and doc strings in the
 other.
 
+`match-markers` is the same kind of workload for `match`: each scenario checks one order with `#?`
+markers in an object, in `match each`, on single fields and on one XML document. Marker JS and the
+actual side of a `match` are evaluated apart from step text, so add it to the two above when a change
+touches how a match evaluates JS.
+
 ### `Probe`: what does a call return?
 
 A one-shot diagnostic that prints the shape of the variables a feature leaves in scope. Use it when
