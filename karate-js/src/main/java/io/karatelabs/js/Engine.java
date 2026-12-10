@@ -232,9 +232,27 @@ public class Engine {
         this.leadingFunctionExpression = leadingFunctionExpression;
     }
 
+    public boolean isLeadingFunctionExpression() {
+        return leadingFunctionExpression;
+    }
+
     private JsParser parser(Resource resource) {
         JsParser parser = new JsParser(resource);
         return leadingFunctionExpression ? parser.leadingFunctionExpression() : parser;
+    }
+
+    /**
+     * Parses {@code resource} exactly as {@link #eval(Resource)} would before evaluating it: with
+     * this engine's {@link #setLeadingFunctionExpression} setting, and a parser stack overflow
+     * raised as a {@code RangeError}. The tree can be kept and passed to {@link #eval(Node)} on
+     * any engine with the same setting.
+     */
+    public Node parseProgram(Resource resource) {
+        try {
+            return parser(resource).parse();
+        } catch (StackOverflowError e) {
+            throw JsErrorException.stackExceededAtBoundary();
+        }
     }
 
     /** True once this engine has been poisoned — see {@link #poisoned}. */
@@ -558,13 +576,7 @@ public class Engine {
     }
 
     private Object evalInternal(Resource resource, Map<String, Object> localVars, Consumer<XmlRead> read) {
-        Node program;
-        try {
-            program = parser(resource).parse();
-        } catch (StackOverflowError e) {
-            throw JsErrorException.stackExceededAtBoundary();
-        }
-        return evalInternal(program, localVars, read);
+        return evalInternal(parseProgram(resource), localVars, read);
     }
 
     private Object evalInternal(Node program, Map<String, Object> localVars) {

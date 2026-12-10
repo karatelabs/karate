@@ -1520,7 +1520,16 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     // ========== Execution Context ==========
 
     public Object eval(String expression) {
-        return karate.engine.eval(expression);
+        return evalProgram(Resource.text(expression));
+    }
+
+    /** Evaluates {@code resource} on this scenario's engine, through the Suite's parse cache when there is a Suite. */
+    private Object evalProgram(Resource resource) {
+        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        if (suite == null) {
+            return karate.engine.eval(resource);
+        }
+        return karate.engine.eval(suite.program(karate.engine, resource));
     }
 
     /** {@link #eval(String)}, telling {@code read} what the expression read out of XML. */
@@ -1541,7 +1550,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         // step.getLine() is 1-indexed, convert to 0-indexed for the Resource lineOffset
         int lineOffset = step.getLine() - 1;
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(expression, featureResource, lineOffset);
-        return karate.engine.eval(embedded);
+        return evalProgram(embedded);
     }
 
     /**

@@ -33,7 +33,9 @@ import io.karatelabs.gherkin.Feature;
 import io.karatelabs.gherkin.FeatureSection;
 import io.karatelabs.gherkin.Scenario;
 import io.karatelabs.gherkin.Tag;
+import io.karatelabs.js.Engine;
 import io.karatelabs.output.*;
+import io.karatelabs.parser.Node;
 import org.slf4j.Logger;
 
 import java.nio.file.Files;
@@ -128,6 +130,12 @@ public class Suite {
     // being lexed and parsed per scenario, which is the same file re-read N times for a
     // suite of N scenarios. Keyed on the resource identity the Suite itself resolved.
     private final Map<Resource, ConfigScript> configScripts = new ConcurrentHashMap<>();
+
+    // The parsed form of each step expression, shared by every scenario in this Suite. A step
+    // that runs again (a Background, an outline row, a called feature) is not parsed again.
+    // Bounded: once full, new sources are parsed per eval as before. See program().
+    private final Map<ProgramKey, Node> programs = new ConcurrentHashMap<>();
+    static final int MAX_PROGRAMS = 4096;
 
     // ========== Runtime State (mutable, private) ==========
 
@@ -552,6 +560,39 @@ public class Suite {
      */
     ConfigScript configScript(Resource resource) {
         return configScripts.computeIfAbsent(resource, ConfigScript::new);
+    }
+
+    /**
+     * What a parsed tree carries besides its shape: the file and line its tokens report in errors,
+     * stack traces and debug points, and the parser setting that shaped it. The same text in
+     * another file or on another line is another tree.
+     */
+    record ProgramKey(String text, String path, int lineOffset, boolean leadingFunctionExpression) {
+    }
+
+    /**
+     * The parsed form of {@code resource} for {@code engine}, shared with every scenario in this
+     * Suite that evaluates the same source. Errors are not cached: a source that will not parse
+     * throws here, on every eval, as it did when the parse ran inside {@code Engine.eval}. Not
+     * shared under a debugger, whose points hand each node to the IDE.
+     */
+    Node program(Engine engine, Resource resource) {
+        if (debugInterceptor != null) {
+            return engine.parseProgram(resource);
+        }
+        ProgramKey key = new ProgramKey(resource.getText(), resource.getRelativePath(),
+                resource.getLineOffset(), engine.isLeadingFunctionExpression());
+        Node program = programs.get(key);
+        if (program == null) {
+            program = engine.parseProgram(resource);
+            if (programs.size() < MAX_PROGRAMS) {
+                Node raced = programs.putIfAbsent(key, program);
+                if (raced != null) {
+                    program = raced;
+                }
+            }
+        }
+        return program;
     }
 
     /**

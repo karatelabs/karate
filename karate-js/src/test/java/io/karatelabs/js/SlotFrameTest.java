@@ -305,6 +305,44 @@ class SlotFrameTest {
         assertEquals(9, evalBoth("function f() { var r = g(); function g() { return 9; } return r; } f()"));
     }
 
+    @Test
+    void sharedTreeConcurrentFunctionCalls() throws Exception {
+        // one tree, evaluated by an engine per thread at once: loop-free functions reach the
+        // deferred second-call analysis together, the loop function its eager one, and a closure
+        // keeps its own captured state per engine
+        String src = "function add(a, b) { var c = a + b; return c; }\n"
+                + "function sum(items) { let t = 0; for (let i = 0; i < items.length; i++) { t += items[i]; } return t; }\n"
+                + "function counter() { var n = 0; return function () { n = n + 1; return n; }; }\n"
+                + "var next = counter();\n"
+                + "var r = 0;\n"
+                + "for (var k = 0; k < 50; k++) { r = add(r, sum([k, 1])); next(); }\n"
+                + "r + next();";
+        boolean prev = SlotTable.ENABLED;
+        SlotTable.ENABLED = true;
+        int threads = 8;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < 20; round++) {
+                io.karatelabs.parser.Node program = Engine.parse(src + " // r" + round);
+                java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+                List<java.util.concurrent.Future<Object>> results = new ArrayList<>();
+                for (int t = 0; t < threads; t++) {
+                    results.add(pool.submit(() -> {
+                        start.await();
+                        return new Engine().eval(program);
+                    }));
+                }
+                start.countDown();
+                for (java.util.concurrent.Future<Object> f : results) {
+                    assertEquals(1326, f.get(30, java.util.concurrent.TimeUnit.SECONDS));
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+            SlotTable.ENABLED = prev;
+        }
+    }
+
     //=== BindEvent conformance ========================================================================================
 
     static List<String> bindEvents(String src, boolean enabled) {
