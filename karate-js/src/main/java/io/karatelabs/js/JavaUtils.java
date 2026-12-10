@@ -152,8 +152,13 @@ public class JavaUtils {
         }
     }
 
+    /** The bean accessor form of {@code name}: Locale.ROOT, so a Turkish default locale cannot turn "id" into "İd". */
+    private static String capitalize(String name) {
+        return name.substring(0, 1).toUpperCase(Locale.ROOT) + name.substring(1);
+    }
+
     private static Method findStaticGetter(Class<?> clazz, String name) {
-        String getterSuffix = name.substring(0, 1).toUpperCase() + name.substring(1);
+        String getterSuffix = capitalize(name);
         Method method = findStaticMethod(clazz, "get" + getterSuffix);
         if (method == null) {
             method = findStaticMethod(clazz, "is" + getterSuffix);
@@ -286,7 +291,7 @@ public class JavaUtils {
     }
 
     static void set(Object object, String name, Object value) {
-        String setterName = "set" + name.substring(0, 1).toUpperCase() + name.substring(1);
+        String setterName = "set" + capitalize(name);
         Object[] args = new Object[]{value};
         try {
             Method method = findMethod(object.getClass(), setterName, args);
@@ -359,7 +364,7 @@ public class JavaUtils {
         if (name.isEmpty()) {
             return null;
         }
-        String getterSuffix = name.substring(0, 1).toUpperCase() + name.substring(1);
+        String getterSuffix = capitalize(name);
         Method method = findMethod(clazz, "get" + getterSuffix, EMPTY);
         if (method == null) {
             method = findMethod(clazz, "is" + getterSuffix, EMPTY);
