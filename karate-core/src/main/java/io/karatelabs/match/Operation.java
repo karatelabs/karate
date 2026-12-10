@@ -34,6 +34,7 @@ import org.w3c.dom.Node;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,6 +53,7 @@ public class Operation {
     boolean pass = true;
     private String failReason;
     private Engine sandbox; // root only: where the policy sends markers it does not trust
+    Function<String, io.karatelabs.parser.Node> programs; // root only: parsed markers for engine, or null; Node is taken by DOM
     private final XmlActual xmlActual; // root only: null unless the actual value was read out of XML by a path
     private Xml.ElementMap asItIs; // root only: the pair a marker is being matched against whole, not reduced beneath
     private boolean partToXml; // root only: a part read out of XML is being matched against expected XML
@@ -121,7 +123,8 @@ public class Operation {
         engine.put("$", context.root.actual.getValue());
         engine.put("_", underscore);
         try {
-            return engine.eval(expr);
+            Function<String, io.karatelabs.parser.Node> programs = context.root.programs;
+            return programs != null && engine == context.engine ? engine.eval(programs.apply(expr)) : engine.eval(expr);
         } catch (RuntimeException e) {
             throw engine == context.engine ? e : context.policy.untrustedFailure(e);
         } finally {

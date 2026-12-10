@@ -306,4 +306,57 @@ class SuiteProgramCacheTest {
         assertTrue(result.isPassed(), () -> result.getErrors().toString());
     }
 
+    @Test
+    void sameMatchStepReadsEachXmlDocument(@TempDir Path dir) throws Exception {
+        // one actual side and marker text for every row: what the path read must be that row's
+        Files.writeString(dir.resolve("xml.feature"), """
+                Feature: xml
+
+                Scenario Outline: row <n>
+                * def min = <min>
+                * def doc = <doc>
+                * match doc.order.item.id == '<expected>'
+                * match doc.order.total == '#? _ > min'
+                Examples:
+                | n | min | doc                                                     | expected    |
+                | 1 | 1   | <order><item><id>1</id></item><total>2</total></order> | #present    |
+                | 2 | 5   | <order><total>6</total></order>                         | #notpresent |
+                | 3 | 3   | <order><item><id>3</id></item><total>4</total></order> | #? _ == "3" |
+                | 4 | 1   | <order><item/><total>2</total></order>                  | #notpresent |
+                """);
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.resolve("xml.feature").toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .parallel(1);
+        assertEquals(4, result.getScenarioCount());
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+    }
+
+    @Test
+    void sameMarkerFailsWithEachScenariosValue(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("marker.feature"), """
+                Feature: marker
+
+                Scenario Outline: row <n>
+                * def min = <min>
+                * match <actual> == '#? _ > min'
+                Examples:
+                | n | min | actual |
+                | 1 | 1   | 2      |
+                | 2 | 5   | 3      |
+                | 3 | 7   | 4      |
+                """);
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.resolve("marker.feature").toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .parallel(1);
+        assertEquals(3, result.getScenarioCount());
+        assertEquals(2, result.getScenarioFailedCount());
+        String errors = result.getErrors().toString();
+        assertTrue(errors.contains("actual: 3"), errors);
+        assertTrue(errors.contains("actual: 4"), errors);
+    }
+
 }

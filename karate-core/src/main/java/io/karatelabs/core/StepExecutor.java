@@ -1437,11 +1437,8 @@ public class StepExecutor {
         }
         Match.Type matchType = Match.Type.valueOf(expr.getMatchTypeName());
         boolean matchEachEmptyAllowed = runtime.getConfig().isMatchEachEmptyAllowed();
-        Result result = xml == null
-                ? Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
-                matchType, actual, expected, matchEachEmptyAllowed)
-                : Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
-                matchType, actual, expected, matchEachEmptyAllowed, xml);
+        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
+                matchType, actual, expected, matchEachEmptyAllowed, xml, runtime.markerPrograms());
         String expectedExpr = docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())
                 ? docString : expr.getExpectedExpr();
         // fired before the caller throws, so a failed match still carries its evidence

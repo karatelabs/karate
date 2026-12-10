@@ -393,6 +393,11 @@ public class Engine {
         return evalInternal(Resource.text(text), null, read);
     }
 
+    /** {@link #eval(String, Consumer)} for a program already parsed, as by {@link #parseProgram}. */
+    public Object eval(Node program, Consumer<XmlRead> read) {
+        return evalInternal(program, null, read);
+    }
+
     /**
      * Parses JS source text into an AST {@link Node} without evaluating it.
      * Exposed for tools (linters, formatters, AST patchers) that need source
