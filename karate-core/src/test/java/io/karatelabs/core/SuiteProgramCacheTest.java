@@ -99,6 +99,19 @@ class SuiteProgramCacheTest {
     }
 
     @Test
+    void storesNoMoreThanTheSourceSizeBound() {
+        Suite suite = TestUtils.createTestSuite();
+        Engine engine = engine(true);
+        String comment = "/*" + "x".repeat((int) (Suite.MAX_PROGRAM_CHARS * 2 / 5)) + "*/ ";
+        Node first = suite.program(engine, Resource.text(comment + 1));
+        Node second = suite.program(engine, Resource.text(comment + 2));
+        assertSame(first, suite.program(engine, Resource.text(comment + 1)));
+        assertSame(second, suite.program(engine, Resource.text(comment + 2)));
+        Node over = suite.program(engine, Resource.text(comment + 3));
+        assertNotSame(over, suite.program(engine, Resource.text(comment + 3)), "full: parsed, not stored");
+    }
+
+    @Test
     void notSharedUnderADebugger() {
         RunInterceptor<Object> interceptor = point -> RunInterceptor.Action.PROCEED;
         DebugPointFactory<Object> factory = (type, line, sourcePath, source, jsContext) -> new Object();
@@ -139,6 +152,157 @@ class SuiteProgramCacheTest {
                 .outputDir(dir.resolve("out"))
                 .parallel(1);
         assertEquals(6, result.getScenarioCount());
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+    }
+
+    @Test
+    void jsFileSharesOneTreeUntilItChanges(@TempDir Path dir) throws Exception {
+        Suite suite = TestUtils.createTestSuite();
+        Path js = dir.resolve("helper.js");
+        Files.writeString(js, "function(){ return 1 }");
+        Node first = suite.program(engine(true), Resource.from(js, dir));
+        assertSame(first, suite.program(engine(true), Resource.from(js, dir)));
+        Files.writeString(js, "function(){ return 2 }");
+        assertNotSame(first, suite.program(engine(true), Resource.from(js, dir)));
+    }
+
+    @Test
+    void fileIsPartOfTheKey(@TempDir Path dir) throws Exception {
+        Suite suite = TestUtils.createTestSuite();
+        Path js = dir.resolve("helper.js");
+        Files.writeString(js, "function(){ return 1 }");
+        Resource file = Resource.from(js, dir);
+        // same text, path and line, but not a file: its errors print <eval> instead of the path
+        Resource notAFile = Resource.embedded(file.getText(), file, 0);
+        assertNotSame(suite.program(engine(true), file), suite.program(engine(true), notAFile));
+    }
+
+    // The same JS doc string in two files, on other lines in the second one.
+    static final String DOC_STRING_FEATURE = """
+            Feature: %s
+            %s
+            Scenario Outline: outline <n>
+            * eval
+            \"""
+            try { nope.y } catch (e) { karate.set('stack', e.stack) }
+            \"""
+            * match stack contains '<eval>:%d:'
+            Examples:
+            | n |
+            | 1 |
+            | 2 |
+
+            Scenario: plain
+            * eval
+            \"""
+            try { nope.y } catch (e) { karate.set('stack', e.stack) }
+            \"""
+            * match stack contains '<eval>:%d:'
+            """;
+
+    @Test
+    void sameDocStringReportsItsOwnFileAndLine(@TempDir Path dir) throws Exception {
+        for (String name : new String[]{"a", "b"}) {
+            int padding = name.equals("a") ? 0 : 3;
+            Files.writeString(dir.resolve(name + ".feature"), DOC_STRING_FEATURE.formatted(
+                    name, "# padding\n".repeat(padding), 6 + padding, 17 + padding));
+        }
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .parallel(1);
+        assertEquals(6, result.getScenarioCount());
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+    }
+
+    // The same text in a/helper.js and b/helper.js, and a/helper.js read from two features.
+    // A stack frame names the line the function starts on.
+    static final String HELPER = """
+            // a helper
+            // that throws
+            function() {
+              try { nope.y } catch (e) { return e.stack }
+            }
+            """;
+
+    static final String HELPER_FEATURE = """
+            Feature: %s
+
+            Scenario: read
+            * def stack = call read('helper.js')
+            * match stack contains '%s/helper.js:3:'
+
+            Scenario: karate.call
+            * def stack = karate.call('helper.js')
+            * match stack contains '%s/helper.js:3:'
+            """;
+
+    @Test
+    void sameJsFileReportsItsOwnFileAndLine(@TempDir Path dir) throws Exception {
+        for (String folder : new String[]{"a", "b"}) {
+            Files.createDirectories(dir.resolve(folder));
+            Files.writeString(dir.resolve(folder + "/helper.js"), HELPER);
+        }
+        Files.writeString(dir.resolve("a/one.feature"), HELPER_FEATURE.formatted("one", "a", "a"));
+        Files.writeString(dir.resolve("a/two.feature"), HELPER_FEATURE.formatted("two", "a", "a"));
+        Files.writeString(dir.resolve("b/three.feature"), HELPER_FEATURE.formatted("three", "b", "b"));
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .parallel(1);
+        assertEquals(6, result.getScenarioCount());
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+    }
+
+    @Test
+    void rewrittenJsFileIsReadAgain(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("rewrite.feature"), """
+                Feature: rewrite
+
+                Scenario: a feature rewrites a helper and reads it again
+                * karate.write('function(){ return 1 }', 'value.js')
+                * def first = call read('value.js')
+                * karate.write('function(){ return 2 }', 'value.js')
+                * def second = call read('value.js')
+                * match first == 1
+                * match second == 2
+                """);
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.resolve("rewrite.feature").toString())
+                .workingDir(dir)
+                .outputDir(dir)
+                .parallel(1);
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+    }
+
+    @Test
+    void eachReadOfAJsFileGetsItsOwnClosure(@TempDir Path dir) throws Exception {
+        // the state is created when the file is evaluated, so only a fresh evaluation resets it
+        Files.writeString(dir.resolve("counter.js"), """
+                (function() {
+                  var n = 0;
+                  return function() { n = n + 1; return n };
+                })()
+                """);
+        String scenario = """
+
+                Scenario: %s
+                * def next = read('counter.js')
+                * def other = read('counter.js')
+                * match next() == 1
+                * match next() == 2
+                * match other() == 1
+                """;
+        Files.writeString(dir.resolve("counter.feature"),
+                "Feature: counter\n" + scenario.formatted("first") + scenario.formatted("second"));
+        SuiteResult result = TestUtils.testBuilder()
+                .path(dir.resolve("counter.feature").toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .parallel(1);
+        assertEquals(2, result.getScenarioCount());
         assertTrue(result.isPassed(), () -> result.getErrors().toString());
     }
 

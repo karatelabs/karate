@@ -45,6 +45,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.UnaryOperator;
 
@@ -131,11 +132,15 @@ public class Suite {
     // suite of N scenarios. Keyed on the resource identity the Suite itself resolved.
     private final Map<Resource, ConfigScript> configScripts = new ConcurrentHashMap<>();
 
-    // The parsed form of each step expression, shared by every scenario in this Suite. A step
-    // that runs again (a Background, an outline row, a called feature) is not parsed again.
-    // Bounded: once full, new sources are parsed per eval as before. See program().
+    // The parsed form of each step expression, doc string and .js file, shared by every scenario
+    // in this Suite. A source that runs again (a Background, an outline row, a called feature, a
+    // helper read in every scenario) is not parsed again. Bounded by count and by source size, as
+    // a tree retains roughly 70 bytes per source character: once full, new sources are parsed per
+    // eval as before. See program().
     private final Map<ProgramKey, Node> programs = new ConcurrentHashMap<>();
+    private final AtomicLong programChars = new AtomicLong();
     static final int MAX_PROGRAMS = 4096;
+    static final long MAX_PROGRAM_CHARS = 512 * 1024;
 
     // ========== Runtime State (mutable, private) ==========
 
@@ -565,9 +570,10 @@ public class Suite {
     /**
      * What a parsed tree carries besides its shape: the file and line its tokens report in errors,
      * stack traces and debug points, and the parser setting that shaped it. The same text in
-     * another file or on another line is another tree.
+     * another file or on another line is another tree. {@code file} because errors name a file
+     * but print {@code <eval>} for anything else, such as a jar entry with the same path.
      */
-    record ProgramKey(String text, String path, int lineOffset, boolean leadingFunctionExpression) {
+    record ProgramKey(String text, String path, int lineOffset, boolean file, boolean leadingFunctionExpression) {
     }
 
     /**
@@ -581,14 +587,17 @@ public class Suite {
             return engine.parseProgram(resource);
         }
         ProgramKey key = new ProgramKey(resource.getText(), resource.getRelativePath(),
-                resource.getLineOffset(), engine.isLeadingFunctionExpression());
+                resource.getLineOffset(), resource.isFile(), engine.isLeadingFunctionExpression());
         Node program = programs.get(key);
         if (program == null) {
             program = engine.parseProgram(resource);
-            if (programs.size() < MAX_PROGRAMS) {
+            int chars = key.text().length();
+            if (programs.size() < MAX_PROGRAMS && programChars.get() + chars <= MAX_PROGRAM_CHARS) {
                 Node raced = programs.putIfAbsent(key, program);
                 if (raced != null) {
                     program = raced;
+                } else {
+                    programChars.addAndGet(chars);
                 }
             }
         }

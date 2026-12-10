@@ -668,7 +668,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // on the resolved type). Blindly parsing it as a feature silently returned an
             // empty result, dropping the helper's functions.
             if ("js".equals(calledResource.getExtension())) {
-                Object jsTarget = karate.engine.eval(calledResource);
+                Object jsTarget = evalProgram(calledResource);
                 if (jsTarget instanceof JavaCallable fn) {
                     return arg == null ? fn.call(null) : fn.call(null, arg);
                 }
@@ -1618,7 +1618,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         }
         String text = alignToSourceLines(expression, featureResource, step.getDocStringLine());
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(text, featureResource, lineOffset);
-        return karate.engine.eval(embedded);
+        return evalProgram(embedded);
     }
 
     /**
