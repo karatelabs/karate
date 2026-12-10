@@ -25,6 +25,8 @@ package io.karatelabs.js;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class JsScalarsTest {
@@ -46,6 +48,19 @@ class JsScalarsTest {
         assertEquals(-2.0, JsScalars.round(-2.5));
         assertTrue(Double.isNaN(JsScalars.round(Double.NaN)));
         assertEquals(Double.POSITIVE_INFINITY, JsScalars.round(Double.POSITIVE_INFINITY));
+    }
+
+    @Test
+    void toFixedIgnoresTheDefaultLocale() {
+        Locale prev = Locale.getDefault(Locale.Category.FORMAT);
+        Locale.setDefault(Locale.Category.FORMAT, Locale.GERMANY);
+        try {
+            assertEquals("1.00", JsScalars.toFixed(1, 2));
+            assertEquals("-1234.57", JsScalars.toFixed(-1234.567, 2));
+            assertEquals("1.50", new Engine().eval("(1.5).toFixed(2)"));
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, prev);
+        }
     }
 
     @Test

@@ -26,6 +26,8 @@ package io.karatelabs.js;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.util.Locale;
 
 /**
  * The scalar bodies behind {@code Math.round} and {@code Number.prototype.toFixed}, reachable
@@ -74,7 +76,8 @@ public final class JsScalars {
             pattern.append(".");
             pattern.append("0".repeat(digits));
         }
-        DecimalFormat df = new DecimalFormat(pattern.toString());
+        // Locale.ROOT: the JVM's default locale would format 1.00 as 1,00 in much of Europe
+        DecimalFormat df = new DecimalFormat(pattern.toString(), DecimalFormatSymbols.getInstance(Locale.ROOT));
         return df.format(bd.doubleValue());
     }
 }
