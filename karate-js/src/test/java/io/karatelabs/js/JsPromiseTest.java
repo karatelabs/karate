@@ -791,6 +791,20 @@ class JsPromiseTest extends EvalBase {
     }
 
     @Test
+    void testUnawaitedRejectionKeepsTheJavaExceptionAsCause() {
+        engine = new Engine();
+        engine.put("signal", (JavaCallable) (ctx, args) -> {
+            throw new HostSignal();
+        });
+        RuntimeException result = assertThrows(RuntimeException.class,
+                () -> engine.eval("(async function(){ signal() })()"));
+        assertTrue(causedBy(result, HostSignal.class), "eval result: " + result);
+        RuntimeException dropped = assertThrows(RuntimeException.class,
+                () -> engine.eval("(async function(){ signal() })()\n1"));
+        assertTrue(causedBy(dropped, HostSignal.class), "unhandled: " + dropped);
+    }
+
+    @Test
     void testPromiseRoundTripsThroughJavaAndBack() {
         engine = new Engine();
         engine.eval("async function f() { return 1 }");

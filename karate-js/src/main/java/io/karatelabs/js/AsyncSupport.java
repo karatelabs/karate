@@ -983,7 +983,7 @@ final class AsyncSupport {
             jsMessage = String.valueOf(reason);
         }
         return new EngineException(prefix + ": " + (name == null ? "" : name + ": ") + jsMessage,
-                null, name, jsMessage);
+                reason instanceof JsError error ? error.getJavaCause() : null, name, jsMessage);
     }
 
     private static String describe(Object reason) {
