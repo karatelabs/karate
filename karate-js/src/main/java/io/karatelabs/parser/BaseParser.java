@@ -112,7 +112,10 @@ public abstract class BaseParser {
 
     private String hint() {
         String hint = AsiHint.forFailure(tokens, position);
-        return hint != null ? hint : StrayQuoteHint.forFailure(tokens, position);
+        if (hint == null) {
+            hint = StrayQuoteHint.forFailure(tokens, position);
+        }
+        return hint != null ? hint : HyphenatedKeyHint.forFailure(tokens, position);
     }
 
     protected void error(String message) {

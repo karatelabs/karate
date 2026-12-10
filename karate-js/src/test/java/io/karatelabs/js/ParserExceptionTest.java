@@ -119,6 +119,25 @@ class ParserExceptionTest {
     }
 
     @Test
+    void testHyphenatedObjectKeyHintsAtQuoting() {
+        Engine engine = new Engine();
+        assertHint(engine, "{ Content-Type: 'x' }", "hint: line 1 col 3: quote the key: 'Content-Type'");
+        assertHint(engine, "{ X-Api-Key: 'k' }", "hint: line 1 col 3: quote the key: 'X-Api-Key'");
+        assertHint(engine, "{ a: 1, Content-Type: 'x' }", "hint: line 1 col 9: quote the key: 'Content-Type'");
+        // as an expression, a failure past the first key backtracks to the object's '{'
+        assertHint(engine, "h = { X-Api-Key: 'k' }", "hint: line 1 col 7: quote the key: 'X-Api-Key'");
+        assertHint(engine, "h = { a: 1, Content-Type: 'x' }", "hint: line 1 col 13: quote the key: 'Content-Type'");
+        assertHint(engine, "({ a: { b: 2 }, x-request-id: 'r' })", "hint: line 1 col 17: quote the key: 'x-request-id'");
+    }
+
+    @Test
+    void testHyphenatedKeyHintDoesNotFireOnSubtraction() {
+        Engine engine = new Engine();
+        assertNoAsiHint(engine, "x = { a: b - c d }");
+        assertNoAsiHint(engine, "x = a-b:");
+    }
+
+    @Test
     void testSameLineTokenAfterStatementIsParseError() {
         Engine engine = new Engine();
         for (String script : new String[]{
