@@ -107,6 +107,7 @@ public final class Child {
             // workload — the same ordering the iteration-bounded path uses.
             String selfCpuDescription = selfCpu.describe();
             stopLiveSetProbe(liveSetProbe, selfStart);
+            teardown(workload);
             // A self-driving workload owns its own clock, so when a window was asked for, nothing
             // here enforced it — this branch printed truncated=false unconditionally, on faith.
             // That is exactly the shape of the failure that made a 7-hour soak report success
@@ -207,11 +208,7 @@ public final class Child {
         String cpuDescription = cpu.describe();
         stopLiveSetProbe(liveSetProbe, startNanos);
 
-        try {
-            workload.teardown();
-        } catch (Throwable t) {
-            System.out.println("[child] teardown failed: " + t);
-        }
+        teardown(workload);
 
         long peakHeapBytes = peakHeapBytes();
         System.out.println(SUMMARY_PREFIX
@@ -238,6 +235,15 @@ public final class Child {
         // did not do what it was asked to do, and a caller scripting a matrix or a soak should
         // find out from the status, not by reading a log.
         System.exit(result.oom || result.errors > 0 || result.truncated ? 1 : 0);
+    }
+
+    /** Best-effort, as {@link Workload#teardown()} says: a failure is reported, not raised. */
+    private static void teardown(Workload workload) {
+        try {
+            workload.teardown();
+        } catch (Throwable t) {
+            System.out.println("[child] teardown failed: " + t);
+        }
     }
 
     /** One pass, on this thread, for a workload that drives its own concurrency. */
