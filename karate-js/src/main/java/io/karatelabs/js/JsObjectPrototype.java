@@ -193,10 +193,10 @@ class JsObjectPrototype extends Prototype {
                 if (cc != null) {
                     return Interpreter.invokeGetter(jsc, ol, cc);
                 }
-                return jsc.call(context, new Object[0]);
+                return Interpreter.call(jsc, context, new Object[0]);
             }
         }
-        return DEFAULT_TO_STRING.call(context, args);
+        return Interpreter.call(DEFAULT_TO_STRING, context, args);
     }
 
     private Object isPrototypeOf(Context context, Object[] args) {

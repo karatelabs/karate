@@ -1438,7 +1438,7 @@ public class Terms {
             CoreContext callCtx = new CoreContext(context, null, null);
             callCtx.thisObject = ol;
             String hintArg = hint == null ? "default" : hint;
-            Object r = jsc.call(callCtx, new Object[]{hintArg});
+            Object r = Interpreter.call(jsc, callCtx, new Object[]{hintArg});
             if (callCtx.isError()) {
                 context.updateFrom(callCtx);
                 return UNDEFINED;
@@ -1469,7 +1469,7 @@ public class Terms {
             }
             CoreContext callCtx = new CoreContext(context, null, null);
             callCtx.thisObject = ol;
-            Object r = jsc.call(callCtx, new Object[0]);
+            Object r = Interpreter.call(jsc, callCtx, new Object[0]);
             if (callCtx.isError()) {
                 context.updateFrom(callCtx);
                 return UNDEFINED;
@@ -1656,7 +1656,7 @@ public class Terms {
                 if (fn instanceof JsCallable jsc) {
                     CoreContext callCtx = new CoreContext(context, null, null);
                     callCtx.thisObject = ol;
-                    Object r = jsc.call(callCtx, new Object[0]);
+                    Object r = Interpreter.call(jsc, callCtx, new Object[0]);
                     // Propagate a throw from the callee via the context so that
                     // the original JS value (including custom classes like
                     // Test262Error) retains its identity when a surrounding JS

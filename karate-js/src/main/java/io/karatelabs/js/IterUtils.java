@@ -164,12 +164,12 @@ public class IterUtils {
             Object savedThis = cc.thisObject;
             cc.thisObject = receiver;
             try {
-                result = factory.call(cc, EMPTY_ARGS);
+                result = Interpreter.call(factory, cc, EMPTY_ARGS);
             } finally {
                 cc.thisObject = savedThis;
             }
         } else {
-            result = factory.call(context, EMPTY_ARGS);
+            result = Interpreter.call(factory, context, EMPTY_ARGS);
         }
         if (result == null || result == Terms.UNDEFINED) {
             throw JsErrorException.typeError("Result of iterator method is not an object");
@@ -232,12 +232,12 @@ public class IterUtils {
                 Object savedThis = cc.thisObject;
                 cc.thisObject = iterObj;
                 try {
-                    step = nextCallable.call(cc, EMPTY_ARGS);
+                    step = Interpreter.call(nextCallable, cc, EMPTY_ARGS);
                 } finally {
                     cc.thisObject = savedThis;
                 }
             } else {
-                step = nextCallable.call(context, EMPTY_ARGS);
+                step = Interpreter.call(nextCallable, context, EMPTY_ARGS);
             }
             if (isJsErrored(context)) return;
             if (!(step instanceof ObjectLike stepObj)) {
@@ -361,12 +361,12 @@ public class IterUtils {
             Object savedThis = cc.thisObject;
             cc.thisObject = receiver;
             try {
-                iter = iteratorFn.call(cc, EMPTY_ARGS);
+                iter = Interpreter.call(iteratorFn, cc, EMPTY_ARGS);
             } finally {
                 cc.thisObject = savedThis;
             }
         } else {
-            iter = iteratorFn.call(context, EMPTY_ARGS);
+            iter = Interpreter.call(iteratorFn, context, EMPTY_ARGS);
         }
         // A `throw` inside the @@iterator method sets the cooperative stop-flag
         // rather than raising a Java exception. The pending error must win —
@@ -423,12 +423,12 @@ public class IterUtils {
                         Object savedThis = cc.thisObject;
                         cc.thisObject = iterObj;
                         try {
-                            result = retCallable.call(cc, EMPTY_ARGS);
+                            result = Interpreter.call(retCallable, cc, EMPTY_ARGS);
                         } finally {
                             cc.thisObject = savedThis;
                         }
                     } else {
-                        result = retCallable.call(ctx, EMPTY_ARGS);
+                        result = Interpreter.call(retCallable, ctx, EMPTY_ARGS);
                     }
                     if (isJsErrored(ctx)) {
                         if (dueToError) clearError(ctx); // return() threw, discard

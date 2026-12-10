@@ -24,15 +24,18 @@
 package io.karatelabs.js;
 
 /**
- * Makes each call JS code places to a host function (a {@link JavaCallable} the embedder
- * bound, or one a host object handed out): a call written in the script, a promise
- * reaction or timer callback, {@code Function.prototype.call} / {@code apply} / a bound
- * function, and {@code Reflect.apply}. What {@link #call} returns is the call's result
- * and what it throws is the call's error, so an implementation can refuse a call, or
- * see an exception before a {@code try/catch} or a promise in the script takes it.
+ * Makes every call a script places to a host function (a {@link JavaCallable} the embedder
+ * bound, or one a host object handed out), whatever places it: a call written in the script,
+ * {@code Function.prototype.call} / {@code apply} / a bound function, {@code Reflect.apply},
+ * an accessor, a built-in invoking its callback ({@code [1].forEach(hostFn)}, a sort
+ * comparator, a {@code JSON.stringify} replacer or {@code toJSON}), a conversion
+ * ({@code toString}, {@code valueOf}), the iteration protocol, and a promise reaction,
+ * thenable or timer callback. What {@link #call} returns is the call's result and what it
+ * throws is the call's error, so an implementation can refuse a call, or see an exception
+ * before a {@code try/catch} or a promise in the script takes it.
  * <p>
- * A host function a built-in invokes as its callback ({@code [1].forEach(hostFn)}) is
- * called directly, not through here.
+ * A Java type's constructor reached through the {@link ExternalBridge} is the bridge's to
+ * gate, and a {@link JsLazy} binding is read, not called.
  */
 @FunctionalInterface
 public interface HostCallInterceptor {

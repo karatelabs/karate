@@ -40,7 +40,7 @@ public class JsFunctionWrapper extends JsFunction {
 
     @Override
     public Object call(Context ctx, Object[] args) {
-        Object result = delegate.call(ctx, args);
+        Object result = Interpreter.call(delegate, ctx, args);
         return Engine.toJava(result);
     }
 

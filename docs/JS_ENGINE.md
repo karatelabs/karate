@@ -1106,12 +1106,22 @@ parked at an `await`, so its teardown joins them all and never poisons the
 engine.
 
 An embedder that must see or refuse the calls a script places to its own
-functions sets `Engine.setHostCallInterceptor`: a call written in the script, a
-promise reaction or timer callback, `Function.prototype.call` / `apply` / a bound
-function and `Reflect.apply` all reach a `JavaCallable` through
-`Interpreter.call`, so the interceptor sees a host exception before a
-`try/catch` or a promise in the script takes it. A host function a built-in
-invokes as its callback (`[1].forEach(hostFn)`) is called directly.
+functions sets `Engine.setHostCallInterceptor`. `Interpreter.call` is the one
+place engine code invokes a callable on a script's behalf, so every route to a
+`JavaCallable` passes the interceptor: a call written in the script,
+`Function.prototype.call` / `apply` / a bound function, `Reflect.apply`, an
+accessor, a built-in invoking its callback (`[1].forEach(hostFn)`, a sort
+comparator, a `JSON.stringify` replacer or `toJSON`), a `toString` / `valueOf`
+conversion, the iteration protocol, and a promise reaction, thenable or timer
+callback. The interceptor therefore sees a host exception before a `try/catch`
+or a promise in the script takes it. The post-host-return fence runs there too,
+so an activation whose eval ended while it was in a host call stops at that
+call's return on every one of these routes, and a built-in iterating for it
+places no further call. A built-in that calls a callback calls it
+with `Interpreter.call(fn, context, args)`, never `fn.call(...)`;
+`HostCallInterceptorTest` lists the routes and fails on a direct call in the
+engine's sources. A Java type's constructor reached through the `ExternalBridge`
+is the bridge's to gate.
 
 ### Promise semantics
 
@@ -1210,12 +1220,25 @@ So an activation never contends with the pump for the lock: it runs at startup
 inside its caller's handshake and afterwards only inside its own resumption
 job, and the interleaving with promise chains and timers is the spec's, not a
 scheduler race. A top-level `await` pumps until the promise's own reaction has
-run, so it takes the same turn. A promise outlives the eval that made it: once
-that scope has closed, its jobs — a reaction attached to it, the flush when it
-settles — are queued on the scope of the eval running now (`JsPromise.scope()`),
-which drains them, so `p.then(...)` and `await p` on an earlier eval's promise
-behave as on one of this eval's. Another engine's promise is followed the way a
+run, so it takes the same turn. Another engine's promise is followed the way a
 Java future is (`AsyncSupport.subscribe`).
+
+**A callback runs in the eval that registered it, or never.** A promise outlives
+the eval that made it, and a later eval may settle it, attach to it and `await`
+it: its jobs are queued on the scope of the eval running now
+(`JsPromise.scope()`). A reaction, though, is recorded with the scope it was
+registered in, and the flush at settlement queues only the reactions of the
+scope then open — so a `.then` callback, an adoption, or the continuation of an
+async function parked at an `await` never runs in an eval after the one that
+wrote it. A promise that only such a reaction or an ended activation could
+settle is known to be dead (`JsPromise.cannotSettle`): the promise `.then` /
+`.catch` / `.finally` returned, one resolved with another promise, an async
+function's result, and anything derived from one of those. It stays pending, as
+the spec has it, and an `await` on it — top level or inside an async function —
+throws "await on a promise that can never settle: the eval that would have
+settled it has ended" at once instead of waiting out the wait cap. A promise
+whose resolve function a script or a thenable holds is never taken for dead; it
+is settled by whichever eval calls that function.
 
 *Cost, for future reference.* Every `await` is now a job plus two thread
 handoffs (pump → activation → pump). On the M1 Pro reference machine an

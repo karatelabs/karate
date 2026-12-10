@@ -807,14 +807,28 @@ class Interpreter {
         return invokeAsConstructor(callable, args, new Node(NodeType.NEW_EXPR), context);
     }
 
-    /** A call JS places to a callable that is not a script function: a host function goes through the
-     *  engine's {@link HostCallInterceptor} when one is set. */
+    /** Every call the engine places to a callable on a script's behalf: a host function goes through the
+     *  engine's {@link HostCallInterceptor} when one is set, and its return is where an activation whose
+     *  eval ended while it was in the call stops ({@link AsyncSupport#hostReturnFence}). */
     static Object call(JsCallable callable, Context context, Object[] args) {
-        if (context instanceof CoreContext cc && cc.root.hostCalls != null
-                && callable.isExternal() && callable instanceof JavaCallable fn) {
-            return cc.root.hostCalls.call(fn, context, args);
+        HostCallInterceptor hostCalls = context instanceof CoreContext cc ? cc.root.hostCalls : hostCalls(context);
+        if ((hostCalls != null || AsyncActivation.anyAsync) && callable.isExternal()) {
+            Object result = hostCalls != null && callable instanceof JavaCallable fn
+                    ? hostCalls.call(fn, context, args) : callable.call(context, args);
+            if (AsyncActivation.anyAsync) {
+                AsyncSupport.hostReturnFence();
+            }
+            return result;
         }
         return callable.call(context, args);
+    }
+
+    private static HostCallInterceptor hostCalls(Context context) {
+        if (context instanceof ContextRoot root) {
+            return root.hostCalls;
+        }
+        Engine engine = Engine.current();
+        return engine == null ? null : engine.root().hostCalls;
     }
 
     /**
@@ -2402,7 +2416,7 @@ class Interpreter {
         Object savedThis = context.thisObject;
         context.thisObject = thisObj;
         try {
-            return getter.call(context, EMPTY_ARGS);
+            return call(getter, context, EMPTY_ARGS);
         } finally {
             context.thisObject = savedThis;
         }
@@ -2413,7 +2427,7 @@ class Interpreter {
         Object savedThis = context.thisObject;
         context.thisObject = thisObj;
         try {
-            setter.call(context, new Object[]{value});
+            call(setter, context, new Object[]{value});
         } finally {
             context.thisObject = savedThis;
         }
@@ -3352,7 +3366,7 @@ class Interpreter {
         Object savedThis = context.thisObject;
         context.thisObject = iterObj;
         try {
-            return callable.call(context, arg == null ? new Object[0] : new Object[]{arg});
+            return call(callable, context, arg == null ? new Object[0] : new Object[]{arg});
         } finally {
             context.thisObject = savedThis;
         }
@@ -3362,7 +3376,7 @@ class Interpreter {
         Object savedThis = context.thisObject;
         context.thisObject = receiver;
         try {
-            return callable.call(context, new Object[0]);
+            return call(callable, context, new Object[0]);
         } finally {
             context.thisObject = savedThis;
         }

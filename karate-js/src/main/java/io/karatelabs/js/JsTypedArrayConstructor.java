@@ -66,7 +66,7 @@ class JsTypedArrayConstructor extends JsFunction {
         if (mapFn != Terms.UNDEFINED && !(mapFn instanceof JsCallable)) {
             throw JsErrorException.typeError(Terms.toStringCoerce(mapFn, core(context)) + " is not a function");
         }
-        Object values = ((JsCallable) context.getEngine().builtinConstructor("Array").getMember("from")).call(context, args);
+        Object values = Interpreter.call((JsCallable) context.getEngine().builtinConstructor("Array").getMember("from"), context, args);
         if (!(values instanceof List<?> list)) {
             return values;
         }

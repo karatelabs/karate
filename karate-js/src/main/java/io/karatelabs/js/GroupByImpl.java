@@ -73,7 +73,7 @@ final class GroupByImpl {
         long k = 0;
         while (iter.hasNext()) {
             Object value = iter.next();
-            Object rawKey = cb.call(context, new Object[]{value, (double) k});
+            Object rawKey = Interpreter.call(cb, context, new Object[]{value, (double) k});
             // IfAbruptCloseIterator: a callback that threw via context.error
             // ends iteration without re-grouping. Surface the same error to
             // our caller (already on cc.error).

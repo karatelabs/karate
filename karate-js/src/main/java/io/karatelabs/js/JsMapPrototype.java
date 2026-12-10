@@ -107,7 +107,7 @@ class JsMapPrototype extends Prototype {
             for (int i = 0; i < cursor && it.hasNext(); i++) it.next();
             if (!it.hasNext()) break;
             Map.Entry<Object, Object> e = it.next();
-            cb.call(context, new Object[]{e.getValue(), e.getKey(), m});
+            Interpreter.call(cb, context, new Object[]{e.getValue(), e.getKey(), m});
             cursor++;
         }
         return Terms.UNDEFINED;
@@ -166,7 +166,7 @@ class JsMapPrototype extends Prototype {
         }
         // Canonical key: spec normalizes -0 to +0 before invoking callback.
         Object canonicalKey = JsMap.normalizeKey(key);
-        Object value = callable.call(context, new Object[]{canonicalKey});
+        Object value = Interpreter.call(callable, context, new Object[]{canonicalKey});
         // Spec: a callback that threw stops the operation. The engine signals
         // throws via {@code cc.error}; bail without inserting so post-throw
         // {@code map.has(key) === false} (check-state-after-callback-fn-throws.js).

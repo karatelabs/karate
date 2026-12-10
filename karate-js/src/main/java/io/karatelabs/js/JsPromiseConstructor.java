@@ -228,12 +228,12 @@ class JsPromiseConstructor extends JsFunction {
             Object savedThis = cc.thisObject;
             cc.thisObject = thisObj;
             try {
-                return fn.call(cc, args);
+                return Interpreter.call(fn, cc, args);
             } finally {
                 cc.thisObject = savedThis;
             }
         }
-        return fn.call(context, args);
+        return Interpreter.call(fn, context, args);
     }
 
     private static CoreContext coreOf(Context context) {

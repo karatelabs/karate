@@ -241,7 +241,7 @@ class JsDatePrototype extends Prototype {
             if (iso instanceof JsCallable jc) {
                 CoreContext sub = (cc == null) ? null : new CoreContext(cc, null, null);
                 if (sub != null) sub.thisObject = o;
-                Object r = jc.call(sub == null ? context : sub, new Object[0]);
+                Object r = Interpreter.call(jc, sub == null ? context : sub, new Object[0]);
                 if (sub != null && sub.isError() && cc != null) {
                     cc.updateFrom(sub);
                     return null;

@@ -319,12 +319,12 @@ public class JsJson extends JsObject {
     private static Object callWithThis(Context context, JsCallable fn, Object thisObject, Object[] args) {
         CoreContext core = cc(context);
         if (core == null) {
-            return fn.call(context, args);
+            return Interpreter.call(fn, context, args);
         }
         Object saved = core.thisObject;
         core.thisObject = thisObject;
         try {
-            return fn.call(core, args);
+            return Interpreter.call(fn, core, args);
         } finally {
             core.thisObject = saved;
         }

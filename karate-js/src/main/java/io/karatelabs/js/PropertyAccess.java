@@ -1330,7 +1330,7 @@ class PropertyAccess {
             return new JsFunction() {
                 @Override
                 public Object call(Context context, Object[] args) {
-                    return callable.call(context, args);
+                    return Interpreter.call(callable, context, args);
                 }
             }.getMember(name);
         }

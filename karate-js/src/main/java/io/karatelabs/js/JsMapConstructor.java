@@ -93,7 +93,7 @@ class JsMapConstructor extends JsFunction {
                     if (v == null) v = Terms.UNDEFINED;
                 }
                 if (cc != null) cc.thisObject = map;
-                adder.call(context, new Object[]{k, v});
+                Interpreter.call(adder, context, new Object[]{k, v});
                 if (cc != null && cc.isError()) {
                     return map;
                 }

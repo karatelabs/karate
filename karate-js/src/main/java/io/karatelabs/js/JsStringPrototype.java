@@ -492,7 +492,7 @@ class JsStringPrototype extends Prototype {
         if (replacement instanceof JsCallable fn) {
             int idx = s.indexOf(searchStr);
             if (idx < 0) return s;
-            Object r = fn.call(context, new Object[]{searchStr, idx, s});
+            Object r = Interpreter.call(fn, context, new Object[]{searchStr, idx, s});
             String coerced = Terms.toStringCoerce(r, context instanceof CoreContext cc ? cc : null);
             return s.substring(0, idx) + coerced + s.substring(idx + searchStr.length());
         }
@@ -521,7 +521,7 @@ class JsStringPrototype extends Prototype {
                 int idx = searchStr.isEmpty() ? from : s.indexOf(searchStr, from);
                 if (idx < 0 || (searchStr.isEmpty() && from > s.length())) break;
                 sb.append(s, from, idx);
-                Object r = fn.call(context, new Object[]{searchStr, idx, s});
+                Object r = Interpreter.call(fn, context, new Object[]{searchStr, idx, s});
                 sb.append(Terms.toStringCoerce(r, context instanceof CoreContext cc ? cc : null));
                 if (searchStr.isEmpty()) {
                     if (from < s.length()) sb.append(s.charAt(from));
@@ -566,7 +566,7 @@ class JsStringPrototype extends Prototype {
             if (hasNamed) {
                 callArgs[groups + 3] = regex.buildGroups(m);
             }
-            Object r = fn.call(context, callArgs);
+            Object r = Interpreter.call(fn, context, callArgs);
             sb.append(Terms.toStringCoerce(r, cc));
             last = m.end();
             if (!global) break;

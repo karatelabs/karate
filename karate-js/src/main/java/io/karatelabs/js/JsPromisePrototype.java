@@ -73,7 +73,7 @@ class JsPromisePrototype extends Prototype {
 
     static JsPromise then(JsPromise self, JsCallable onFulfilled, JsCallable onRejected) {
         JsPromise derived = new JsPromise(self.engine, self.scope());
-        self.addReaction((rejected, value) -> {
+        derived.settledBy(self.addReaction((rejected, value) -> {
             JsCallable handler = rejected ? onRejected : onFulfilled;
             if (handler == null) {
                 // no handler for this outcome: pass it straight to the derived
@@ -92,7 +92,7 @@ class JsPromisePrototype extends Prototype {
             } else {
                 AsyncSupport.resolveValue(derived, outcome.value(), null);
             }
-        });
+        }));
         return derived;
     }
 
@@ -108,7 +108,7 @@ class JsPromisePrototype extends Prototype {
             return then(self, null, null);
         }
         JsPromise derived = new JsPromise(self.engine, self.scope());
-        self.addReaction((rejected, value) -> {
+        derived.settledBy(self.addReaction((rejected, value) -> {
             AsyncSupport.Completion outcome =
                     AsyncSupport.invoke(self.engine, onFinally, new Object[0], null);
             if (outcome.threw()) {
@@ -120,7 +120,7 @@ class JsPromisePrototype extends Prototype {
             // settlement until it fulfils — and replaces it outright if it rejects
             JsPromise awaited = new JsPromise(self.engine, self.scope());
             AsyncSupport.resolveValue(awaited, outcome.value(), null);
-            awaited.addReaction((finallyRejected, finallyValue) -> {
+            derived.settledBy(awaited.addReaction((finallyRejected, finallyValue) -> {
                 if (finallyRejected) {
                     derived.settle(true, finallyValue, null);
                 } else if (rejected) {
@@ -130,8 +130,8 @@ class JsPromisePrototype extends Prototype {
                 } else {
                     AsyncSupport.resolveValue(derived, value, null);
                 }
-            });
-        });
+            }));
+        }));
         return derived;
     }
 

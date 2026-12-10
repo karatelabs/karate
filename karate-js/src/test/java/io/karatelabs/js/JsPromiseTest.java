@@ -8,11 +8,13 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -927,10 +929,93 @@ class JsPromiseTest extends EvalBase {
     void testAnEarlierEvalsPendingPromiseSettlesInThisEval() {
         engine = new Engine();
         engine.eval("var release; var seen = []; var p = new Promise(function (r) { release = r })");
-        engine.eval("p.then(function (v) { seen.push('then:' + v) })");
-        assertEquals(List.of(), engine.eval("seen"));
         assertEquals("go", engine.eval("release('go'); await p"));
+        assertEquals("go!", engine.eval("p.then(function (v) { seen.push('then:' + v); return v + '!' })"));
         assertEquals(List.of("then:go"), engine.eval("seen"));
+    }
+
+    @Test
+    void testAReactionRunsOnlyInTheEvalThatRegisteredIt() {
+        engine = new Engine();
+        List<Object> hosted = new ArrayList<>();
+        engine.put("host", (JavaInvokable) args -> hosted.add(args[0]));
+        engine.eval("var release; var seen = []; var p = new Promise(function (r) { release = r });\n"
+                + "p.then(function (v) { seen.push('then:' + v); host('then') });\n"
+                + "p.finally(function () { seen.push('finally'); host('finally') });\n"
+                + "p.then(function (v) { return v }).then(function (v) { seen.push('chained:' + v) }); 0");
+        engine.eval("p.catch(function () { }).then(function (v) { seen.push('second eval:' + v) }); 0");
+        assertEquals(1, engine.eval("release('go'); 1"));
+        assertEquals(List.of(), engine.eval("seen"));
+        assertEquals(List.of(), hosted);
+        // attached now, to the same promise, it runs now
+        assertEquals("go", engine.eval("p.then(function (v) { seen.push('now:' + v); return v })"));
+        assertEquals(List.of("now:go"), engine.eval("seen"));
+    }
+
+    @Test
+    void testAReactionQueuedWhenItsEvalIsCutOffNeverRuns() {
+        engine = new Engine();
+        engine.eval("var seen = []; var settled = Promise.resolve(1)");
+        assertThrows(EngineException.class, () -> engine.eval(
+                "settled.then(function () { seen.push('queued') }); throw new Error('cut off')"));
+        assertEquals(List.of(), engine.eval("await null; seen"));
+    }
+
+    @Test
+    void testAwaitOfAPromiseOnlyAnEndedEvalCouldSettleFailsAtOnce() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofSeconds(60));
+        engine.eval("var release; var p = new Promise(function (r) { release = r });\n"
+                + "var derived = p.then(function (v) { return v });\n"
+                + "var caught = p.catch(function () { });\n"
+                + "var last = p.finally(function () { });\n"
+                + "var adopted = new Promise(function (r) { r(p) });\n"
+                + "var returned = (async function () { return p })(); 0");
+        engine.eval("release(1); 0");
+        for (String dead : new String[]{"derived", "caught", "last", "adopted", "returned",
+                "derived.then(function (v) { return v })", "Promise.resolve(derived)",
+                "new Promise(function (r) { r(derived) })", "(async function () { return derived })()"}) {
+            for (String js : new String[]{"await " + dead, "async function f() { return await " + dead + " }\nawait f()",
+                    "try { await " + dead + " } catch (e) { throw new Error('caught: ' + e.message) }"}) {
+                EngineException e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),
+                        () -> assertThrows(EngineException.class, () -> engine.eval(js), js), js);
+                assertTrue(e.getMessage().contains("can never settle: the eval that would have settled it has ended"),
+                        js + " -> " + e.getMessage());
+                assertFalse(e instanceof EngineTimeoutException, js);
+            }
+        }
+        assertEquals(1, engine.eval("await p"));
+        assertEquals(false, engine.isPoisoned());
+    }
+
+    @Test
+    void testAPromiseWhoseResolveFunctionAScriptHoldsIsNeverTakenForUnsettleable() {
+        engine = new Engine();
+        engine.eval("var release; var heldA; var heldB; var p = new Promise(function (r) { release = r });\n"
+                + "var viaThen = Promise.resolve(0).then(function () { return { then: function (r) { heldA = r } } });\n"
+                + "var viaAsync = (async function () { return { then: function (r) { heldB = r } } })(); 0");
+        assertEquals("a", engine.eval("heldA('a'); await viaThen"));
+        assertEquals("b", engine.eval("heldB('b'); await viaAsync"));
+        assertEquals("go", engine.eval("release('go'); await p"));
+    }
+
+    @Test
+    void testAnAsyncFunctionCutOffAtItsAwaitNeverResumesAndItsPromiseCannotSettle() {
+        engine = new Engine();
+        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(60));
+        assertThrows(EngineTimeoutException.class, () -> engine.eval("var release; var seen = [];\n"
+                + "var p = new Promise(function (r) { release = r });\n"
+                + "p.then(function (v) { seen.push('then:' + v) });\n"
+                + "var run = (async () => { await p; seen.push('resumed') })(); 0"));
+        assertEquals(1, engine.eval("release('go'); 1"));
+        assertEquals(List.of(), engine.eval("seen"));
+        engine.setAsyncWaitTimeout(java.time.Duration.ofSeconds(60));
+        for (String js : new String[]{"await run", "async function f() { await run }\nawait f()"}) {
+            EngineException e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),
+                    () -> assertThrows(EngineException.class, () -> engine.eval(js), js), js);
+            assertTrue(e.getMessage().contains("can never settle"), e.getMessage());
+        }
+        assertEquals(List.of(), engine.eval("seen"));
     }
 
     @Test
@@ -939,18 +1024,6 @@ class JsPromiseTest extends EvalBase {
         engine.eval("var never = new Promise(function () {})");
         EngineException e = assertThrows(EngineException.class, () -> engine.eval("await never"));
         assertTrue(e.getMessage().contains("can never settle"), e.getMessage());
-    }
-
-    @Test
-    void testAnAsyncFunctionCutOffAtItsAwaitStaysEndedWhenThePromiseSettlesLater() {
-        engine = new Engine();
-        engine.setAsyncWaitTimeout(java.time.Duration.ofMillis(60));
-        assertThrows(EngineTimeoutException.class, () -> engine.eval("var release; var seen = [];\n"
-                + "var p = new Promise(function (r) { release = r });\n"
-                + "p.then(function (v) { seen.push('then:' + v) });\n"
-                + "(async () => { await p; seen.push('resumed') })(); 0"));
-        assertEquals(1, engine.eval("release('go'); 1"));
-        assertEquals(List.of("then:go"), engine.eval("seen"));
     }
 
     // ===== the wait cap =====

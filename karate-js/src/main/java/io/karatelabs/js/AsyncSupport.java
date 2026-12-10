@@ -67,6 +67,8 @@ final class AsyncSupport {
 
     private static final Node JOB_NODE = new Node(NodeType.ROOT);
 
+    private static final String CANNOT_SETTLE = "await on a promise that can never settle";
+
     private AsyncSupport() {
     }
 
@@ -246,6 +248,8 @@ final class AsyncSupport {
             // `await 1` still yields to the jobs already queued
             promise = new JsPromise(engine, scope);
             promise.settle(false, value, null);
+        } else if (promise.cannotSettle()) {
+            throw new EngineException(CANNOT_SETTLE + ": the eval that would have settled it has ended", null);
         } else if (promise.scope() != scope) {
             // another engine's promise queues its reactions there, so it is
             // followed the way a Java future is
@@ -420,7 +424,7 @@ final class AsyncSupport {
             if (job != null) {
                 runJob(engine, job);
             } else if (scope.isQuiescent() && !reacted.get()) {
-                throw new EngineException("await on a promise that can never settle", null);
+                throw new EngineException(CANNOT_SETTLE, null);
             }
         }
         engine.reacquireJsLock(holds);
@@ -490,13 +494,13 @@ final class AsyncSupport {
             target.settle(inner.isRejected(), inner.settledValue(), retiring);
             return;
         }
-        inner.addReaction((rejected, value) -> {
+        target.settledBy(inner.addReaction((rejected, value) -> {
             if (rejected) {
                 target.settle(true, value, null);
             } else {
                 resolveValue(target, value, null);
             }
-        });
+        }));
         if (retiring != null) {
             retiring.release();
         }
@@ -514,6 +518,7 @@ final class AsyncSupport {
      * job exists before the token that permitted it goes away.
      */
     private static void adoptThenable(JsPromise target, Object thenable, JsCallable then, AsyncToken retiring) {
+        target.settledBy(null); // the thenable holds its resolve, and may call it from any eval
         AtomicBoolean claimed = new AtomicBoolean();
         JsCallable resolveFn = (ctx, args) -> {
             if (claimed.compareAndSet(false, true)) {

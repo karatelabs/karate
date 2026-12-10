@@ -62,7 +62,7 @@ class JsSetConstructor extends JsFunction {
             while (iter.hasNext()) {
                 Object v = iter.next();
                 if (cc != null) cc.thisObject = set;
-                adder.call(context, new Object[]{v});
+                Interpreter.call(adder, context, new Object[]{v});
                 if (cc != null && cc.isError()) {
                     return set;
                 }

@@ -52,7 +52,7 @@ class JsArrayPrototype extends Prototype {
         CoreContext cc = context instanceof CoreContext c ? c : null;
         JsCallable fn = array.getMember("join", array, cc) instanceof JsCallable join
                 ? join : JsObjectPrototype.DEFAULT_TO_STRING;
-        return cc != null ? Interpreter.invokeGetter(fn, array, cc) : fn.call(context, new Object[0]);
+        return cc != null ? Interpreter.invokeGetter(fn, array, cc) : Interpreter.call(fn, context, new Object[0]);
     };
 
     static final JsArrayPrototype INSTANCE = new JsArrayPrototype();
@@ -522,12 +522,12 @@ class JsArrayPrototype extends Prototype {
                 Object saved = core.thisObject;
                 core.thisObject = boundThis;
                 try {
-                    return inner.call(ctx, args);
+                    return Interpreter.call(inner, ctx, args);
                 } finally {
                     core.thisObject = saved;
                 }
             }
-            return inner.call(ctx, args);
+            return Interpreter.call(inner, ctx, args);
         };
     }
 
@@ -569,7 +569,7 @@ class JsArrayPrototype extends Prototype {
         JsCallable callable = bindThis(requireCallable(args, "Array.prototype.map"),
                 args, 1);
         specIterate(context, true, true, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             results.set(k, r);
             return true;
         });
@@ -582,7 +582,7 @@ class JsArrayPrototype extends Prototype {
                 args, 1);
         Object thisObj = context.getThisObject();
         specIterate(context, true, true, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) results.add(v);
             return true;
         });
@@ -629,7 +629,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         Object[] result = {Terms.UNDEFINED};
         specIterate(context, true, false, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) {
                 result[0] = v;
                 return false;
@@ -645,7 +645,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         int[] result = {-1};
         specIterate(context, true, false, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) {
                 result[0] = k;
                 return false;
@@ -837,7 +837,7 @@ class JsArrayPrototype extends Prototype {
             if (context instanceof CoreContext cc) {
                 cc.iteration = k;
             }
-            callable.call(context, new Object[]{v, k, thisObj});
+            Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             return true;
         });
         return Terms.UNDEFINED;
@@ -863,7 +863,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         boolean[] result = {true};
         specIterate(context, true, true, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (!Terms.isTruthy(r)) {
                 result[0] = false;
                 return false;
@@ -879,7 +879,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         boolean[] result = {false};
         specIterate(context, true, true, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) {
                 result[0] = true;
                 return false;
@@ -913,7 +913,7 @@ class JsArrayPrototype extends Prototype {
                 hasAcc[0] = true;
                 return true;
             }
-            acc[0] = callable.call(context, new Object[]{acc[0], v, k, thisObj});
+            acc[0] = Interpreter.call(callable, context, new Object[]{acc[0], v, k, thisObj});
             return true;
         });
         if (!hasAcc[0]) {
@@ -934,7 +934,7 @@ class JsArrayPrototype extends Prototype {
                 hasAcc[0] = true;
                 return true;
             }
-            acc[0] = callable.call(context, new Object[]{acc[0], v, k, thisObj});
+            acc[0] = Interpreter.call(callable, context, new Object[]{acc[0], v, k, thisObj});
             return true;
         });
         if (!hasAcc[0]) {
@@ -966,7 +966,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         List<Object> mappedResult = new ArrayList<>();
         specIterate(context, true, true, (k, v) -> {
-            Object mapped = callable.call(context, new Object[]{v, k, thisObj});
+            Object mapped = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (mapped instanceof List<?> list) {
                 for (Object item : JsArray.rawElements(list)) {
                     if (item == JsArray.HOLE) continue;
@@ -1025,7 +1025,7 @@ class JsArrayPrototype extends Prototype {
             if (aUndef) return 1;
             if (bUndef) return -1;
             if (comparator != null) {
-                Object r = comparator.call(context, new Object[]{a, b});
+                Object r = Interpreter.call(comparator, context, new Object[]{a, b});
                 if (r instanceof Number n) {
                     double d = n.doubleValue();
                     if (Double.isNaN(d)) return 0;
@@ -1207,7 +1207,7 @@ class JsArrayPrototype extends Prototype {
             if (aUndef) return 1;
             if (bUndef) return -1;
             if (comparator != null) {
-                Object r = comparator.call(context, new Object[]{a, b});
+                Object r = Interpreter.call(comparator, context, new Object[]{a, b});
                 if (r instanceof Number n) {
                     double d = n.doubleValue();
                     if (Double.isNaN(d)) return 0;
@@ -1536,7 +1536,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         Object[] result = {Terms.UNDEFINED};
         specIterate(context, false, false, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) {
                 result[0] = v;
                 return false;
@@ -1552,7 +1552,7 @@ class JsArrayPrototype extends Prototype {
         Object thisObj = context.getThisObject();
         int[] result = {-1};
         specIterate(context, false, false, (k, v) -> {
-            Object r = callable.call(context, new Object[]{v, k, thisObj});
+            Object r = Interpreter.call(callable, context, new Object[]{v, k, thisObj});
             if (Terms.isTruthy(r)) {
                 result[0] = k;
                 return false;
@@ -1591,7 +1591,7 @@ class JsArrayPrototype extends Prototype {
         JsCallable callable = requireCallable(args, "Array.prototype.group");
         Map<String, List<Object>> groups = new HashMap<>();
         for (KeyValue kv : jsEntries(context)) {
-            Object key = callable.call(context, new Object[]{kv.value(), kv.index(), thisArray});
+            Object key = Interpreter.call(callable, context, new Object[]{kv.value(), kv.index(), thisArray});
             String keyStr = key == null ? "null" : key.toString();
             if (!groups.containsKey(keyStr)) {
                 groups.put(keyStr, new ArrayList<>());

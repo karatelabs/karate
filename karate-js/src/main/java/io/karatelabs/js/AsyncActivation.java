@@ -111,6 +111,7 @@ final class AsyncActivation implements Runnable {
                            CoreContext functionContext, Object[] args) {
         anyAsync = true;
         JsPromise promise = new JsPromise(engine, scope);
+        promise.settledBy(scope);
         AsyncToken token = scope.acquire("activation");
         if (token == null) {
             // scope already closed — no JS may start here
@@ -296,8 +297,7 @@ final class AsyncActivation implements Runnable {
      */
     private void resume() {
         if (!scope.isOpen()) {
-            // the awaited promise settled in a later eval: this activation ended with its own
-            return;
+            return; // this activation ended with its eval
         }
         segmentDone = false;
         driver = Thread.currentThread();

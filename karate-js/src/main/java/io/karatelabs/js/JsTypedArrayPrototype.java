@@ -71,7 +71,7 @@ class JsTypedArrayPrototype extends Prototype {
             String name = ARRAY_METHODS.get(i);
             install(name, i < FIRST_NULLARY ? 1 : 0, (context, args) -> {
                 asTyped(context, name);
-                return ((JsCallable) JsArrayPrototype.INSTANCE.builtin(name)).call(context, args);
+                return Interpreter.call((JsCallable) JsArrayPrototype.INSTANCE.builtin(name), context, args);
             });
         }
         install("toString", JsArrayPrototype.DEFAULT_TO_STRING);
@@ -221,7 +221,7 @@ class JsTypedArrayPrototype extends Prototype {
 
     private Object sameKind(Context context, String method, Object[] args) {
         JsTypedArray t = asTyped(context, method);
-        Object result = ((JsCallable) JsArrayPrototype.INSTANCE.builtin(method)).call(context, args);
+        Object result = Interpreter.call((JsCallable) JsArrayPrototype.INSTANCE.builtin(method), context, args);
         CoreContext cc = core(context);
         if (cc != null && cc.isError() || !(result instanceof List<?> list)) {
             return result;
@@ -239,8 +239,8 @@ class JsTypedArrayPrototype extends Prototype {
         if (comparator == Terms.UNDEFINED) {
             values.sort((a, b) -> Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue()));
         } else {
-            Object sorted = ((JsCallable) JsArrayPrototype.INSTANCE.builtin("toSorted"))
-                    .call(context, new Object[]{comparator});
+            Object sorted = Interpreter.call((JsCallable) JsArrayPrototype.INSTANCE.builtin("toSorted"),
+                    context, new Object[]{comparator});
             if (!(sorted instanceof List<?> list)) {
                 return context.getThisObject();
             }

@@ -110,7 +110,7 @@ class JsUrlSearchParamsPrototype extends Prototype {
             }
             for (int i = 0; i < p.pairs.size(); i++) {
                 String[] pair = p.pairs.get(i);
-                cb.call(ctx, new Object[]{pair[1], pair[0], p});
+                Interpreter.call(cb, ctx, new Object[]{pair[1], pair[0], p});
             }
             return Terms.UNDEFINED;
         });

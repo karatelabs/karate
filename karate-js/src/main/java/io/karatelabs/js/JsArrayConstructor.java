@@ -75,7 +75,7 @@ class JsArrayConstructor extends JsFunction {
             int index = 0;
             while (iter.hasNext()) {
                 Object v = iter.next();
-                Object mapped = mapFn == null ? v : mapFn.call(context, new Object[]{v, index});
+                Object mapped = mapFn == null ? v : Interpreter.call(mapFn, context, new Object[]{v, index});
                 results.add(mapped);
                 index++;
             }
@@ -89,7 +89,7 @@ class JsArrayConstructor extends JsFunction {
             JsArray array = JsArray.toArray((Map<String, Object>) source);
             int index = 0;
             for (Object v : array.list) {
-                Object mapped = mapFn == null ? v : mapFn.call(context, new Object[]{v, index});
+                Object mapped = mapFn == null ? v : Interpreter.call(mapFn, context, new Object[]{v, index});
                 results.add(mapped);
                 index++;
             }

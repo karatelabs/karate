@@ -53,7 +53,10 @@ public class JsPromise extends JsObject {
     private final CompletableFuture<Object> cf = new CompletableFuture<>();
 
     /** Reactions registered before settlement. Touched only under {@code jsLock}. */
-    private List<Reaction> reactions;
+    private List<Registered> reactions;
+
+    /** The eval whose jobs alone can settle this promise: null while a script or the host holds its resolve. */
+    private AsyncScope settler;
 
     /** Set the moment any reaction is attached: a rejection handler handles this
      *  promise outright, and a fulfillment-only {@code .then} transfers the
@@ -71,8 +74,8 @@ public class JsPromise extends JsObject {
         this.scope = scope;
     }
 
-    /** Where this promise's jobs are queued: the scope it was created in while that is open, else the
-     *  scope of the eval running now, which is what drains a reaction attached after the first closed. */
+    /** The scope of the eval running now: the one this promise was created in while that is open, else
+     *  whichever eval is touching it. */
     AsyncScope scope() {
         if (scope.isOpen()) {
             return scope;
@@ -87,6 +90,21 @@ public class JsPromise extends JsObject {
     interface Reaction {
 
         void react(boolean rejected, Object value);
+    }
+
+    /** A reaction and the eval that registered it, the only one it runs in. */
+    private record Registered(AsyncScope scope, Reaction reaction) {
+    }
+
+    /** Only a job of {@code scope} settles this promise from here on; null hands its resolve to a script. */
+    void settledBy(AsyncScope scope) {
+        settler = scope;
+    }
+
+    /** Pending, with the one eval that could have settled it ended. */
+    boolean cannotSettle() {
+        AsyncScope by = settler;
+        return by != null && !cf.isDone() && !by.isOpen();
     }
 
     boolean isSettled() {
@@ -142,7 +160,7 @@ public class JsPromise extends JsObject {
 
     /** Move the pending reactions to the queue. Runs under {@code jsLock}. */
     private void flush(AsyncToken retiring) {
-        List<Reaction> pending = reactions;
+        List<Registered> pending = reactions;
         reactions = null;
         boolean rejected = isRejected();
         Object value = settledValue();
@@ -153,8 +171,11 @@ public class JsPromise extends JsObject {
         List<AsyncJob> jobs = null;
         if (pending != null && !pending.isEmpty()) {
             jobs = new ArrayList<>(pending.size());
-            for (Reaction reaction : pending) {
-                jobs.add(reactionJob(reaction, rejected, value));
+            for (Registered registered : pending) {
+                // one eval is open at a time, so a reaction of any other scope belongs to an eval that ended
+                if (registered.scope == scope) {
+                    jobs.add(reactionJob(registered.reaction, rejected, value));
+                }
             }
         }
         scope.publishSuccessor(retiring, jobs);
@@ -167,18 +188,25 @@ public class JsPromise extends JsObject {
     /**
      * Register a reaction. Callbacks go through the queue even when the promise
      * is already settled — "sync code first, callbacks after". Runs under
-     * {@code jsLock}.
+     * {@code jsLock}. The reaction belongs to the eval running now: it runs in
+     * that eval or never.
+     *
+     * @return the eval the reaction can run in, for the promise it settles
+     *         ({@link #settledBy}): the one running now, or the ended one this
+     *         promise itself waits on
      */
-    void addReaction(Reaction reaction) {
+    AsyncScope addReaction(Reaction reaction) {
         rejectionHandled = true;
+        AsyncScope registering = scope();
         if (cf.isDone()) {
-            scope().publish(reactionJob(reaction, isRejected(), settledValue()));
-            return;
+            registering.publish(reactionJob(reaction, isRejected(), settledValue()));
+            return registering;
         }
         if (reactions == null) {
             reactions = new ArrayList<>(2);
         }
-        reactions.add(reaction);
+        reactions.add(new Registered(registering, reaction));
+        return cannotSettle() ? settler : registering;
     }
 
     //=== unhandled-rejection bookkeeping ==============================================================================

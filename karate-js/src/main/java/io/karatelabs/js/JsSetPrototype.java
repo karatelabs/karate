@@ -113,7 +113,7 @@ class JsSetPrototype extends Prototype {
                 if (cc != null) cc.thisObject = thisArg;
                 // Per spec: callback receives (value, value, set) — both first args identical
                 // (sets have no separate key vs value).
-                cb.call(context, new Object[]{v, v, s});
+                Interpreter.call(cb, context, new Object[]{v, v, s});
                 cursor++;
             }
         } finally {
@@ -213,7 +213,7 @@ class JsSetPrototype extends Prototype {
         Object savedThis = cc != null ? cc.thisObject : null;
         try {
             if (cc != null) cc.thisObject = rec.setObj;
-            Object r = rec.has.call(ctx, new Object[]{value});
+            Object r = Interpreter.call(rec.has, ctx, new Object[]{value});
             return Terms.isTruthy(r);
         } finally {
             if (cc != null) cc.thisObject = savedThis;
