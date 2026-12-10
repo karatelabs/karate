@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -269,6 +270,19 @@ class JsStringTest extends EvalBase {
         assertEquals(72, eval("let b = new Uint8Array([72, 101, 108]); b[0]"));
         byte[] bytes = (byte[]) eval("let b = new Uint8Array([72, 101, 108]); b[1] = 65; b");
         assertEquals(65, bytes[1]);
+    }
+
+    @Test
+    void testCaseMappingIgnoresTheDefaultLocale() {
+        Locale prev = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            assertEquals("title", eval("'TITLE'.toLowerCase()"));
+            assertEquals("TITLE", eval("'title'.toUpperCase()"));
+            assertEquals("tıtle", eval("'TITLE'.toLocaleLowerCase()"), "toLocaleLowerCase keeps the default locale");
+        } finally {
+            Locale.setDefault(prev);
+        }
     }
 
     @Test
