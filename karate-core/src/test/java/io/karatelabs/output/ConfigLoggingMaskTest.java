@@ -46,6 +46,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -271,4 +273,19 @@ class ConfigLoggingMaskTest {
         }
         return all.toString();
     }
+
+    @Test
+    void headerNamesMatchUnderATurkishLocale() {
+        Locale saved = Locale.getDefault();
+        // Turkish lower-cases I to a dotless ı: X-API-KEY would become x-apı-key and miss x-api-key
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            LogMask mask = LogMask.fromMap(Map.of("headers", List.of("X-API-KEY")));
+            assertTrue(mask.isHeaderMasked("X-API-KEY"));
+            assertTrue(mask.isHeaderMasked("x-api-key"));
+        } finally {
+            Locale.setDefault(saved);
+        }
+    }
+
 }

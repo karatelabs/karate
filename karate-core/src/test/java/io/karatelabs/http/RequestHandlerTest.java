@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -553,7 +554,7 @@ class RequestHandlerTest {
                 };
                 case "formatPrice" -> (JavaCallable) (ctx, args) -> {
                     if (args.length > 0 && args[0] instanceof Number n) {
-                        return String.format("$%.2f", n.doubleValue());
+                        return String.format(Locale.ROOT, "$%.2f", n.doubleValue());
                     }
                     return "$0.00";
                 };

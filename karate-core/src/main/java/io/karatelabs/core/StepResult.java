@@ -30,6 +30,7 @@ import io.karatelabs.output.Console;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class StepResult {
@@ -293,7 +294,7 @@ public class StepResult {
 
         // Result object
         Map<String, Object> resultMap = new LinkedHashMap<>();
-        resultMap.put("status", status.name().toLowerCase());
+        resultMap.put("status", status.name().toLowerCase(Locale.ROOT));
         resultMap.put("millis", durationNanos / 1_000_000);
         resultMap.put("nanos", durationNanos);
         resultMap.put("startTime", startTime);
