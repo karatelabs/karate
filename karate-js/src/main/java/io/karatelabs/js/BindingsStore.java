@@ -156,6 +156,17 @@ class BindingsStore {
         return result;
     }
 
+    /** Number of entries with the given {@code hidden} flag, counted without taking a snapshot. */
+    int count(boolean hidden) {
+        int count = 0;
+        for (BindingSlot slot : map.values()) {
+            if (slot.hidden == hidden) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     //=== raw write ====================================================================================================
 
     /** var-style write — no scope metadata. */

@@ -348,4 +348,49 @@ class BindingsTest {
         assertEquals(2, engine.eval("inc(1)"));
     }
 
+
+    @Test
+    void testSizeCountsOnlyVisibleBindings() {
+        Engine engine = new Engine();
+        engine.putRootBinding("hiddenResource", "root");
+        Map<String, Object> bindings = engine.getBindings();
+        assertEquals(0, bindings.size());
+        assertTrue(bindings.isEmpty());
+
+        engine.eval("var a = 1; var b = 'two'");
+        assertEquals(2, bindings.size());
+        assertFalse(bindings.isEmpty());
+        assertEquals(bindings.keySet().size(), bindings.size());
+        assertEquals(bindings.entrySet().size(), bindings.size());
+    }
+
+    @Test
+    void testEntrySetKeepsTheOrderAndUnwrappedValuesOfTheSnapshot() {
+        Engine engine = new Engine();
+        engine.putRootBinding("hiddenResource", "root");
+        StringBuilder script = new StringBuilder("var d = new Date(86400000); var o = { k: [1, 2] }; var u;");
+        for (int i = 0; i < 64; i++) {
+            script.append(" var v").append(i).append(" = ").append(i).append(";");
+        }
+        engine.eval(script.toString());
+        Bindings bindings = (Bindings) engine.getBindings();
+
+        List<Map.Entry<String, Object>> expected = List.copyOf(JsObject.getEntries(bindings.getStore().getRawMap(false)));
+        List<Map.Entry<String, Object>> actual = List.copyOf(bindings.entrySet());
+        assertEquals(expected.stream().map(Map.Entry::getKey).toList(), actual.stream().map(Map.Entry::getKey).toList());
+        assertEquals(expected, actual);
+        assertFalse(actual.stream().anyMatch(e -> e.getKey().equals("hiddenResource")));
+        for (Map.Entry<String, Object> entry : actual) {
+            assertEquals(bindings.get(entry.getKey()), entry.getValue(), entry.getKey());
+        }
+        assertInstanceOf(Date.class, actual.stream().filter(e -> e.getKey().equals("d")).findFirst().orElseThrow().getValue());
+    }
+
+    @Test
+    void testEntrySetOfASelfReferentialValueDoesNotRecurse() {
+        Engine engine = new Engine();
+        engine.eval("var o = {}; o.self = o; var l = []; l.push(l)");
+        var keys = engine.getBindings().entrySet().stream().map(Map.Entry::getKey).sorted().toList();
+        assertEquals(List.of("l", "o"), keys);
+    }
 }

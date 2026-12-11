@@ -50,7 +50,7 @@ public class Bindings implements Map<String, Object> {
 
     @Override
     public int size() {
-        return store.getRawMap(false).size();
+        return store.count(false);
     }
 
     @Override
@@ -128,9 +128,13 @@ public class Bindings implements Map<String, Object> {
 
     @Override
     public Set<Entry<String, Object>> entrySet() {
-        // JsObject.getEntries auto-unwraps each value via Engine.toJava, so
-        // entrySet iteration matches the spot-lookup contract on get().
-        return JsObject.getEntries(store.getRawMap(false));
+        // Each value is auto-unwrapped via Engine.toJava, so entrySet iteration
+        // matches the spot-lookup contract on get(). Unwrapping in place keeps the
+        // snapshot's iteration order and takes no second copy; replaceAll never
+        // hashes a value, so a self-referential Map / List is safe here too.
+        Map<String, Object> raw = store.getRawMap(false);
+        raw.replaceAll((key, value) -> Engine.toJava(value));
+        return raw.entrySet();
     }
 
     @Override
