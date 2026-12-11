@@ -382,6 +382,7 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
             clientBuilder.disableRedirectHandling();
         }
         clientBuilder.setDefaultCookieStore(cookieStore);
+        org.apache.hc.client5.http.io.HttpClientConnectionManager shared = sharedConnectionManager();
         if (ssl) {
             KeyStore trustStore = getKeyStore(sslTrustStore, sslTrustStorePassword, sslTrustStoreType);
             KeyStore keyStore = getKeyStore(sslKeyStore, sslKeyStorePassword, sslKeyStoreType);
@@ -421,15 +422,11 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
                 LOGGER.error("ssl context init failed: {}", e.getMessage());
                 throw new RuntimeException(e);
             }
-        } else {
-            try {
-                SSLContext sslContext = SSLContextBuilder.create().loadTrustMaterial(null, (chain, authType) -> true).build();
-                SSLConnectionSocketFactory socketFactory = new LenientSslConnectionSocketFactory(sslContext, new NoopHostnameVerifier());
-                connectionManagerBuilder.setSSLSocketFactory(socketFactory);
-            } catch (Exception e) {
-                LOGGER.error("ssl context init failed: {}", e.getMessage());
-                throw new RuntimeException(e);
-            }
+        } else if (shared == null) {
+            // A shared manager brings its own socket factories and never sees this one, so the
+            // trust-all context is built only for a private manager. It was most of the cost of
+            // building a pooled client.
+            connectionManagerBuilder.setSSLSocketFactory(trustAllSocketFactory());
         }
         if (maxHeaderSize >= 0) {
             // one header line may be as long as the whole section; buildResponse checks the section
@@ -463,7 +460,6 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         // shared manager cannot override. NTLM is a separate and worse case: it authenticates the
         // connection, so a pooled connection carries whichever scenario's identity authenticated
         // it. These are the trades a pooling factory makes, and why it is opt-in.
-        org.apache.hc.client5.http.io.HttpClientConnectionManager shared = sharedConnectionManager();
         if (shared != null) {
             clientBuilder.setConnectionManager(shared).setConnectionManagerShared(true);
         } else {
@@ -1195,6 +1191,18 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
             return super.createLayeredSocket(socket, target, port, context);
         }
 
+    }
+
+    /** The socket factory of a private manager when ssl is not configured: it trusts any certificate. */
+    @SuppressWarnings("deprecation")
+    SSLConnectionSocketFactory trustAllSocketFactory() {
+        try {
+            SSLContext sslContext = SSLContextBuilder.create().loadTrustMaterial(null, (chain, authType) -> true).build();
+            return new LenientSslConnectionSocketFactory(sslContext, new NoopHostnameVerifier());
+        } catch (Exception e) {
+            LOGGER.error("ssl context init failed: {}", e.getMessage());
+            throw new RuntimeException(e);
+        }
     }
 
     /**
