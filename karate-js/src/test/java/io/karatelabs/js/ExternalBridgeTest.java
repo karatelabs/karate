@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -112,6 +113,23 @@ class ExternalBridgeTest extends EvalBase {
         assertEquals("bar", dp.getStringValue());
         assertEquals(10, dp.getIntValue());
         assertTrue(dp.isBooleanValue());
+    }
+
+    @Test
+    void testBeanNamesIgnoreTheDefaultLocale() {
+        Locale prev = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            DemoPojo dp = new DemoPojo();
+            ExternalAccess instance = bridge.forInstance(dp);
+            instance.setProperty("intValue", 7);
+            assertEquals(7, dp.getIntValue());
+            assertEquals(7, instance.getProperty("intValue"));
+            assertEquals(7, eval("var p = new (Java.type('io.karatelabs.js.DemoPojo'))(); p.intValue = 7; p.intValue"));
+            assertEquals("info", eval("Java.type('io.karatelabs.js.DemoUtils').info"));
+        } finally {
+            Locale.setDefault(prev);
+        }
     }
 
     @Test

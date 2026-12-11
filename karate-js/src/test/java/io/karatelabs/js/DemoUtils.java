@@ -6,6 +6,10 @@ public class DemoUtils {
         return "hello";
     }
 
+    public static String getInfo() {
+        return "info";
+    }
+
     public static String doWorkException() {
         throw new RuntimeException("failed");
     }
