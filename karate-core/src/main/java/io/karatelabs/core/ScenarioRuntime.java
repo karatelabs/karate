@@ -982,8 +982,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // V1 behavior: inherit config from caller (copy or share based on scope)
             inheritConfigFromCaller(callerScenario, sharedScope);
 
-            Map<String, Object> parentVars = callerScenario.getAllVariables();
-            for (var entry : parentVars.entrySet()) {
+            // The bindings' entry set is already a snapshot, so it is iterated without a copy
+            for (var entry : callerScenario.karate.engine.getBindings().entrySet()) {
                 Object value = entry.getValue();
                 if (!sharedScope) {
                     // Isolated scope - shallow copy maps and lists so mutations don't affect parent
@@ -1006,8 +1006,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // V1 behavior: inherit config from caller
             inheritConfigFromCaller(lastExecuted, sharedScope);
 
-            Map<String, Object> parentVars = lastExecuted.getAllVariables();
-            for (var entry : parentVars.entrySet()) {
+            for (var entry : lastExecuted.karate.engine.getBindings().entrySet()) {
                 Object value = entry.getValue();
                 if (!sharedScope) {
                     value = shallowCopy(value);

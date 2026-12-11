@@ -65,6 +65,44 @@ class StepCallTest {
     }
 
     @Test
+    void testIsolatedCallResultHoldsOnlyWhatTheCalleeBoundAndLeavesTheCallerUnchanged() throws Exception {
+        // The callee inherits the caller's variables to read, mutates its isolated copies,
+        // binds new names, rebinds an inherited name and reassigns another from JS
+        Path calledFeature = tempDir.resolve("called.feature");
+        Files.writeString(calledFeature, """
+            Feature: Called Feature
+            Scenario: Read, mutate and bind
+            * def seenName = name
+            * set config.mode = 'callee'
+            * eval list.push(4)
+            * def name = 'callee'
+            * eval karate.set('fromJs', 1)
+            * def count = config.items.length + list.length
+            """);
+
+        Path callerFeature = tempDir.resolve("caller.feature");
+        Files.writeString(callerFeature, """
+            Feature: Caller Feature
+            Scenario: Call with variables in scope
+            * def name = 'caller'
+            * def config = { mode: 'caller', items: [1, 2] }
+            * def list = [1, 2, 3]
+            * def untouched = 'kept'
+            * def result = call read('called.feature') { arg: 7 }
+            * match karate.keysOf(result).sort() == ['arg', 'count', 'fromJs', 'name', 'seenName']
+            * match result == { arg: 7, seenName: 'caller', name: 'callee', fromJs: 1, count: 6 }
+            * match name == 'caller'
+            * match config == { mode: 'caller', items: [1, 2] }
+            * match list == [1, 2, 3]
+            * match untouched == 'kept'
+            """);
+
+        SuiteResult result = runTestSuite(tempDir, callerFeature.toString());
+
+        assertTrue(result.isPassed(), "Suite should pass: " + getFailureMessage(result));
+    }
+
+    @Test
     void testCallFeatureWithArguments() throws Exception {
         // Create called feature that uses arguments
         Path calledFeature = tempDir.resolve("called.feature");

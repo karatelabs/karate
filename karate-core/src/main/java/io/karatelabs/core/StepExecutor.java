@@ -544,7 +544,8 @@ public class StepExecutor {
         if (callee == null) {
             return null;
         }
-        return StepUtils.calleeDelta(callee.getInheritedVariables(), callee.getAllVariables(),
+        // calleeDelta only iterates the callee's variables, so it reads the bindings without a copy
+        return StepUtils.calleeDelta(callee.getInheritedVariables(), callee.getEngine().getBindings(),
                 callee.getAssignedVariables());
     }
 
