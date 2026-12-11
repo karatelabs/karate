@@ -43,6 +43,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1626,6 +1627,41 @@ class HtmlReportWriterTest {
                 "the called feature's name should appear in the report");
         assertTrue(featureHtml.contains("sub scenario"),
                 "the called feature's scenario should appear in the report");
+    }
+
+    @Test
+    void testStepStatusIgnoresTheDefaultLocale(@TempDir Path tempDir) throws Exception {
+        Path feature = tempDir.resolve("status.feature");
+        Files.writeString(feature, """
+                Feature: Step Status
+
+                Scenario: a failed step and a skipped one
+                * match 1 == 2
+                * def x = 1
+                """);
+
+        Path reportDir = tempDir.resolve("reports");
+
+        Locale saved = Locale.getDefault();
+        // Turkish lower-cases I to a dotless ı, so FAILED would read "faıled"
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            LogSilencer.silenced("karate.runtime", () -> Runner.path(feature.toString())
+                    .workingDir(tempDir)
+                    .outputDir(reportDir)
+                    .outputHtmlReport(true)
+                    .outputConsoleSummary(false)
+                    .parallel(1));
+        } finally {
+            Locale.setDefault(saved);
+        }
+
+        Path featuresDir = reportDir.resolve(HtmlReportListener.SUBFOLDER);
+        String[] featureFiles = featuresDir.toFile().list();
+        assertNotNull(featureFiles);
+        String featureHtml = Files.readString(featuresDir.resolve(featureFiles[0]));
+        assertTrue(featureHtml.contains("\"status\":\"failed\""));
+        assertTrue(featureHtml.contains("\"status\":\"skipped\""));
     }
 
     @Test

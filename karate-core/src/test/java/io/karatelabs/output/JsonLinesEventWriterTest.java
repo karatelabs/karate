@@ -37,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -325,6 +326,55 @@ class JsonLinesEventWriterTest {
         assertEquals(1, ((Number) summary.get("scenariosPassed")).intValue());
         assertEquals(1, ((Number) summary.get("scenariosFailed")).intValue());
         assertEquals(50, ((Number) summary.get("passedRate")).intValue());
+    }
+
+    @Test
+    void testJsonLinesStepStatusIgnoresTheDefaultLocale() throws Exception {
+        Path feature = tempDir.resolve("status.feature");
+        Files.writeString(feature, """
+            Feature: Step Status
+
+            Scenario: a failed step and a skipped one
+            * match 1 == 2
+            * def x = 1
+            """);
+
+        Path reportDir = tempDir.resolve("reports");
+
+        Locale saved = Locale.getDefault();
+        // Turkish lower-cases I to a dotless ı, so FAILED would read "faıled"
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            Runner.path(feature.toString())
+                    .workingDir(tempDir)
+                    .outputDir(reportDir)
+                    .outputJsonLines(true)
+                    .outputConsoleSummary(false)
+                    .parallel(1);
+        } finally {
+            Locale.setDefault(saved);
+        }
+
+        Path jsonlPath = reportDir.resolve(Suite.KARATE_JSON_SUBFOLDER).resolve("karate-events.jsonl");
+        Map<String, Object> featureData = null;
+        for (String line : Files.readString(jsonlPath).trim().split("\n")) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> envelope = (Map<String, Object>) Json.of(line).value();
+            if ("FEATURE_EXIT".equals(envelope.get("type"))) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> data = (Map<String, Object>) envelope.get("data");
+                featureData = data;
+            }
+        }
+        assertNotNull(featureData);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> scenarioResults = (List<Map<String, Object>>) featureData.get("scenarioResults");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> stepResults = (List<Map<String, Object>>) scenarioResults.get(0).get("stepResults");
+        List<?> statuses = stepResults.stream()
+                .map(sr -> ((Map<?, ?>) sr.get("result")).get("status"))
+                .toList();
+        assertEquals(List.of("failed", "skipped"), statuses);
     }
 
     @Test

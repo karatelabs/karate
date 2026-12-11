@@ -133,7 +133,7 @@ public class LogMask {
         if (map.get("headers") instanceof List<?> list) {
             for (Object item : list) {
                 if (item != null) {
-                    headers.add(item.toString().toLowerCase());
+                    headers.add(item.toString().toLowerCase(Locale.ROOT));
                 }
             }
         }
@@ -224,7 +224,7 @@ public class LogMask {
 
     /** Whether the header's value is masked, on the console, in the report and in anything built from HTTP for one. */
     public boolean isHeaderMasked(String headerName) {
-        return headerName != null && maskedHeadersLower.contains(headerName.toLowerCase());
+        return headerName != null && maskedHeadersLower.contains(headerName.toLowerCase(Locale.ROOT));
     }
 
     /** A header value as the console, the report, or an embed built from the exchange should carry it. */
