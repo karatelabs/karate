@@ -1,13 +1,18 @@
 package io.karatelabs.match;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.common.Resource;
 import io.karatelabs.js.Engine;
+import io.karatelabs.parser.Node;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,6 +51,26 @@ class OperationTest {
         assertTrue(operation.execute());
         operation = new Operation(engine, Match.Type.valueOf(matchType), value("{ foo: { bar: 'baz' } }"), value("{ foo: '##(part)' }"));
         assertTrue(operation.execute());
+    }
+
+    @Test
+    void testMarkerProgramsServeOnlyTheCallersEngine() {
+        Engine engine = new Engine();
+        engine.put("min", 1);
+        List<String> parsed = new ArrayList<>();
+        Function<String, Node> programs = js -> {
+            parsed.add(js);
+            return engine.parseProgram(Resource.text(js));
+        };
+        Result mr = Match.execute(engine, null, "$", Match.Type.EQUALS, 5, "#? _ > min", false, null, programs);
+        assertTrue(mr.pass, mr.message);
+        mr = Match.execute(engine, null, "$", Match.Type.EQUALS, List.of(1, 2), "#[2]", false, null, programs);
+        assertTrue(mr.pass, mr.message);
+        assertEquals(List.of("_ > min", "2 == _"), parsed);
+        // a marker the policy does not trust runs in a fresh engine, which parses it itself
+        mr = Match.execute(engine, marker -> false, "$", Match.Type.EQUALS, 5, "#? _ > 0", false, null, programs);
+        assertTrue(mr.pass, mr.message);
+        assertEquals(List.of("_ > min", "2 == _"), parsed);
     }
 
     @Test

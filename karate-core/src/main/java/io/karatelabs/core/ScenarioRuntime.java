@@ -39,6 +39,7 @@ import io.karatelabs.http.HttpRequestBuilder;
 import io.karatelabs.js.JavaCallable;
 import io.karatelabs.output.LogContext;
 import io.karatelabs.output.LogMask;
+import io.karatelabs.parser.Node;
 import org.slf4j.Logger;
 
 import java.io.File;
@@ -57,6 +58,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 
 public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContext {
 
@@ -668,7 +670,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // on the resolved type). Blindly parsing it as a feature silently returned an
             // empty result, dropping the helper's functions.
             if ("js".equals(calledResource.getExtension())) {
-                Object jsTarget = karate.engine.eval(calledResource);
+                Object jsTarget = evalProgram(calledResource);
                 if (jsTarget instanceof JavaCallable fn) {
                     return arg == null ? fn.call(null) : fn.call(null, arg);
                 }
@@ -1520,12 +1522,31 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     // ========== Execution Context ==========
 
     public Object eval(String expression) {
-        return karate.engine.eval(expression);
+        return evalProgram(Resource.text(expression));
+    }
+
+    /** Evaluates {@code resource} on this scenario's engine, through the Suite's parse cache when there is a Suite. */
+    private Object evalProgram(Resource resource) {
+        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        if (suite == null) {
+            return karate.engine.eval(resource);
+        }
+        return karate.engine.eval(suite.program(karate.engine, resource));
     }
 
     /** {@link #eval(String)}, telling {@code read} what the expression read out of XML. */
     public Object eval(String expression, java.util.function.Consumer<io.karatelabs.js.XmlRead> read) {
-        return karate.engine.eval(expression, read);
+        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        if (suite == null) {
+            return karate.engine.eval(expression, read);
+        }
+        return karate.engine.eval(suite.program(karate.engine, Resource.text(expression)), read);
+    }
+
+    /** The parsed form of a marker's JS for this scenario's engine, from the Suite's cache; null without a Suite. */
+    Function<String, Node> markerPrograms() {
+        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        return suite == null ? null : js -> suite.program(karate.engine, Resource.text(js));
     }
 
     /**
@@ -1541,7 +1562,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         // step.getLine() is 1-indexed, convert to 0-indexed for the Resource lineOffset
         int lineOffset = step.getLine() - 1;
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(expression, featureResource, lineOffset);
-        return karate.engine.eval(embedded);
+        return evalProgram(embedded);
     }
 
     /**
@@ -1609,7 +1630,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         }
         String text = alignToSourceLines(expression, featureResource, step.getDocStringLine());
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(text, featureResource, lineOffset);
-        return karate.engine.eval(embedded);
+        return evalProgram(embedded);
     }
 
     /**

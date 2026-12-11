@@ -198,6 +198,12 @@ public class KarateJs extends KarateJsBase implements PerfContext {
     // ========== Engine-Dependent Methods ==========
     // These methods require access to the JavaScript engine for evaluation.
 
+    /** Evaluates a .js file, through the Suite's parse cache when there is a Suite. */
+    private Object evalFile(Resource resource) {
+        Suite suite = getSuite();
+        return suite == null ? engine.eval(resource) : engine.eval(suite.program(engine, resource));
+    }
+
     private JavaCallable initRead() {
         return (context, args) -> {
             if (args.length == 0) {
@@ -238,7 +244,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
             }
             return switch (resource.getExtension()) {
                 case "json" -> JSONValue.parseKeepingOrder(authorText(resource.getText()));
-                case "js" -> engine.eval(resource);
+                case "js" -> evalFile(resource);
                 case "feature" -> {
                     Feature feature = Feature.read(resource);
                     yield tagSelector != null ? new FeatureCall(feature, tagSelector) : feature;

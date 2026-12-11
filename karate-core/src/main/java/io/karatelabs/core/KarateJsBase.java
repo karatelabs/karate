@@ -474,7 +474,7 @@ abstract class KarateJsBase implements SimpleObject {
         return suite != null ? suite.getEnvVar(name) : System.getenv(name);
     }
 
-    private Suite getSuite() {
+    Suite getSuite() {
         ScenarioRuntime rt = getRuntime();
         if (rt != null && rt.getFeatureRuntime() != null) {
             return rt.getFeatureRuntime().getSuite();

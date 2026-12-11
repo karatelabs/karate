@@ -25,8 +25,10 @@ package io.karatelabs.match;
 
 import io.karatelabs.js.Context;
 import io.karatelabs.js.Engine;
+import io.karatelabs.parser.Node;
 
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 public class Match {
 
@@ -86,11 +88,7 @@ public class Match {
      *                 {@code match response.monthlyPremium == 125}; {@code $} when it has no simpler name
      */
     public static Result execute(Engine engine, MarkerPolicy policy, String rootPath, Type matchType, Object actual, Object expected, boolean matchEachEmptyAllowed) {
-        try (Value actualValue = new Value(actual); Value expectedValue = new Value(expected)) {
-            Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed);
-            op.execute();
-            return op.getResult();
-        }
+        return execute(engine, policy, rootPath, matchType, actual, expected, matchEachEmptyAllowed, null, null);
     }
 
     /**
@@ -100,12 +98,32 @@ public class Match {
      *            that is itself an XML node needs none and takes the other {@code execute}
      */
     public static Result execute(Engine engine, MarkerPolicy policy, String rootPath, Type matchType, Object actual, Object expected, boolean matchEachEmptyAllowed, XmlActual xml) {
+        return execute(engine, policy, rootPath, matchType, actual, expected, matchEachEmptyAllowed, xml, null);
+    }
+
+    /**
+     * Either {@code execute} above, with {@code xml} null for the one without it.
+     *
+     * @param programs the parsed form of a marker's JS for {@code engine}, such as from a cache; used
+     *                 only for markers that run in {@code engine}, and null parses every marker
+     */
+    public static Result execute(Engine engine, MarkerPolicy policy, String rootPath, Type matchType, Object actual, Object expected, boolean matchEachEmptyAllowed, XmlActual xml,
+                                 Function<String, Node> programs) {
+        if (xml == null) {
+            try (Value actualValue = new Value(actual); Value expectedValue = new Value(expected)) {
+                Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed);
+                op.programs = programs;
+                op.execute();
+                return op.getResult();
+            }
+        }
         // an XPath that found nothing is null, except to the two markers that ask whether it is there
         // and to script, which sees the one value this spelling of the XPath always handed it
         Object read = xml.isMissing() ? missing(xml, expected) : actual;
         // kept in memory: what was read is told apart by identity, which the disk store does not keep
         try (Value actualValue = new Value(read, null, null, false); Value expectedValue = new Value(expected)) {
             Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed, xml);
+            op.programs = programs;
             op.execute();
             return op.getResult();
         }

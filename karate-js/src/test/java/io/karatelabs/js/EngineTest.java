@@ -65,6 +65,30 @@ class EngineTest {
     }
 
     @Test
+    void testParseProgramParsesAsEvalWould() {
+        String src = "function(x){ return x + 1 }";
+        assertThrows(io.karatelabs.parser.ParserException.class,
+                () -> new Engine().parseProgram(Resource.text(src)));
+        Engine engine = leading();
+        Node program = engine.parseProgram(Resource.text(src));
+        engine.put("fn", engine.eval(program));
+        assertEquals(2, engine.eval("fn(1)"));
+        Engine other = leading();
+        other.put("fn", other.eval(program));
+        assertEquals(3, other.eval("fn(2)"), "the tree evaluates on another engine with the same setting");
+    }
+
+    @Test
+    void testParseProgramRaisesParserOverflowAsRangeError() {
+        String deep = "(".repeat(200000) + "1" + ")".repeat(200000);
+        EngineException parsed = assertThrows(EngineException.class,
+                () -> new Engine().parseProgram(Resource.text(deep)));
+        EngineException evaluated = assertThrows(EngineException.class, () -> new Engine().eval(deep));
+        assertEquals("RangeError", parsed.getJsErrorName());
+        assertEquals(evaluated.getMessage(), parsed.getMessage());
+    }
+
+    @Test
     void testLeadingGeneratorAndAsyncFunctionExpression() {
         assertEvalsToFunction("function*(){ yield 1 }");
         assertEvalsToFunction("async function(){}");

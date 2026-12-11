@@ -27,6 +27,8 @@ import io.karatelabs.profiling.workload.CallAccumulationWorkload;
 import io.karatelabs.profiling.workload.FeatureSpreadWorkload;
 import io.karatelabs.profiling.workload.HarnessSmokeWorkload;
 import io.karatelabs.profiling.workload.JsEvalWorkload;
+import io.karatelabs.profiling.workload.JsHelpersWorkload;
+import io.karatelabs.profiling.workload.MatchMarkersWorkload;
 import io.karatelabs.profiling.workload.ScopeCaptureWorkload;
 import io.karatelabs.profiling.workload.SuiteSoakWorkload;
 
@@ -61,6 +63,9 @@ public final class Workloads {
         // The Runner-lane soak: the only workload that puts reporting, TLS and a per-scenario
         // client lifecycle under sustained load at the same time.
         register(new SuiteSoakWorkload());
+        // JS in .js files and doc strings, which the suites above evaluate only as step text.
+        register(new JsHelpersWorkload());
+        register(new MatchMarkersWorkload());
         // The karate-js family: fresh-eval engine workloads, A/B'd across two karate-js
         // builds with --js-jar. Five rows plus a guard; see JsEvalWorkload.
         register(new JsEvalWorkload.Arithmetic());
