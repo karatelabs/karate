@@ -255,23 +255,24 @@ public class Node {
     }
 
     public String getText() {
-        if (cachedText != null) {
-            return cachedText;
+        // read once: under sharing a second read of the racing field could see null
+        String text = cachedText;
+        if (text != null) {
+            return text;
         }
         if (isToken()) {
-            cachedText = token.getText();
-            return cachedText;
+            text = token.getText();
+        } else if (childCount == 1) {
+            text = children[0].getText();
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < childCount; i++) {
+                sb.append(children[i].getText());
+            }
+            text = sb.toString();
         }
-        if (childCount == 1) {
-            cachedText = children[0].getText();
-            return cachedText;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < childCount; i++) {
-            sb.append(children[i].getText());
-        }
-        cachedText = sb.toString();
-        return cachedText;
+        cachedText = text;
+        return text;
     }
 
     public String getTextIncludingWhitespace() {

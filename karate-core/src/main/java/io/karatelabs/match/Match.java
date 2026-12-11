@@ -28,7 +28,7 @@ import io.karatelabs.js.Engine;
 import io.karatelabs.parser.Node;
 
 import java.util.function.BiConsumer;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 public class Match {
 
@@ -108,11 +108,10 @@ public class Match {
      *                 only for markers that run in {@code engine}, and null parses every marker
      */
     public static Result execute(Engine engine, MarkerPolicy policy, String rootPath, Type matchType, Object actual, Object expected, boolean matchEachEmptyAllowed, XmlActual xml,
-                                 Function<String, Node> programs) {
+                                 BiFunction<String, String, Node> programs) {
         if (xml == null) {
             try (Value actualValue = new Value(actual); Value expectedValue = new Value(expected)) {
-                Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed);
-                op.programs = programs;
+                Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed, null, programs);
                 op.execute();
                 return op.getResult();
             }
@@ -122,8 +121,7 @@ public class Match {
         Object read = xml.isMissing() ? missing(xml, expected) : actual;
         // kept in memory: what was read is told apart by identity, which the disk store does not keep
         try (Value actualValue = new Value(read, null, null, false); Value expectedValue = new Value(expected)) {
-            Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed, xml);
-            op.programs = programs;
+            Operation op = new Operation(engine, policy, rootPath, matchType, actualValue, expectedValue, matchEachEmptyAllowed, xml, programs);
             op.execute();
             return op.getResult();
         }

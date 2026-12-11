@@ -28,6 +28,7 @@ import io.karatelabs.common.Resource;
 import io.karatelabs.gherkin.Feature;
 import io.karatelabs.gherkin.FeatureSection;
 import io.karatelabs.gherkin.Scenario;
+import io.karatelabs.gherkin.Step;
 import io.karatelabs.gherkin.ScenarioOutline;
 import io.karatelabs.gherkin.ExamplesTable;
 import io.karatelabs.gherkin.Table;
@@ -42,6 +43,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -834,6 +836,14 @@ public class FeatureRuntime implements Callable<FeatureResult> {
                         scenario.replace("<" + key + ">", resolved);
                         scenario.replace("${" + key + "}", resolved);
                     }
+                    List<Step> templateSteps = dynamicTemplateScenario.getSteps();
+                    for (int i = 0; i < templateSteps.size(); i++) {
+                        Step before = templateSteps.get(i);
+                        Step after = scenario.getSteps().get(i);
+                        after.setRuntimeData(!Objects.equals(before.getText(), after.getText())
+                                || !Objects.equals(before.getDocString(), after.getDocString())
+                                || before.getTable() != null && !before.getTable().getRows().equals(after.getTable().getRows()));
+                    }
 
                     if (shouldSelect(scenario)) {
                         nextScenario = scenario;
@@ -862,7 +872,7 @@ public class FeatureRuntime implements Callable<FeatureResult> {
                 String expression = templateScenario.getDynamicExpression();
                 Object result;
                 try {
-                    result = sr.eval(expression);
+                    result = sr.evalAuthored(expression);
                 } finally {
                     sr.releaseHttpClient();
                 }

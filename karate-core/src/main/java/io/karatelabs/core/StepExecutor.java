@@ -59,8 +59,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -134,6 +137,9 @@ public class StepExecutor {
     }
 
     public StepResult execute(Step step) {
+        if (step.isRuntimeData() && !runtime.isRuntimeText()) {
+            return runtime.withRuntimeText(() -> execute(step));
+        }
         long startTime = System.currentTimeMillis();
         long startNanos = System.nanoTime();
         // Note: stepCallResults is NOT cleared here. Any pending entries from pre-step JS
@@ -419,7 +425,7 @@ public class StepExecutor {
             // silently fall through and cause double-execution.
             Object evaluated = null;
             try {
-                evaluated = runtime.eval(firstToken);
+                evaluated = runtime.evalAuthored(firstToken);
             } catch (Exception e) {
                 // Not a valid JS expression, fall through to feature call
                 logger.debug("call target probe failed, treating as feature path: {}", e.getMessage());
@@ -728,7 +734,7 @@ public class StepExecutor {
         }
 
         // Default: evaluate as JS expression (e.g., "foo.b = 2", "arr[0] = 99")
-        runtime.eval(text);
+        runtime.evalAuthored(text);
     }
 
     @SuppressWarnings("unchecked")
@@ -790,7 +796,7 @@ public class StepExecutor {
                 if (valueExpr == null || valueExpr.isEmpty()) continue;
                 // V1 behavior: (expr) with parens means "keep this value even if null"
                 boolean keepNull = valueExpr.startsWith("(") && valueExpr.endsWith(")");
-                Object value = runtime.eval(wrapJsonLikeExpression(valueExpr));
+                Object value = runtime.evalAuthored(wrapJsonLikeExpression(valueExpr));
                 if (value != null || keepNull) {
                     StepUtils.setValueAtPath(target, path, value);
                 }
@@ -848,7 +854,7 @@ public class StepExecutor {
 
                     // V1 behavior: (expr) with parens means "keep this value even if null"
                     boolean keepNull = valueExpr.startsWith("(") && valueExpr.endsWith(")");
-                    Object value = runtime.eval(wrapJsonLikeExpression(valueExpr));
+                    Object value = runtime.evalAuthored(wrapJsonLikeExpression(valueExpr));
                     if (value != null || keepNull) {
                         Object element = resultList.get(targetIdx);
                         if (element == null) {
@@ -1032,7 +1038,7 @@ public class StepExecutor {
                 runtime.setVariable(text, null);
             } else {
                 // Remove nested property - use delete in JS
-                runtime.eval("delete " + text);
+                runtime.evalAuthored("delete " + text);
             }
         }
     }
@@ -1156,7 +1162,7 @@ public class StepExecutor {
      */
     private Object evalPath(String js, XmlActual xml) {
         xml.takePath();
-        return runtime.eval(js, xml);
+        return runtime.evalAuthored(js, xml);
     }
 
     private void executeXmlString(Step step) {
@@ -1164,7 +1170,7 @@ public class StepExecutor {
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
         String expr = text.substring(eqIndex + 1).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(expr));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
         // Convert to XML string representation
         String xmlString;
         if (value instanceof Node) {
@@ -1180,7 +1186,7 @@ public class StepExecutor {
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
         String expr = text.substring(eqIndex + 1).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(expr));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
         // Process embedded expressions like #(foo)
         value = processEmbeddedExpressions(value);
         // Convert to string representation - XML uses Xml.toString(), others use JSON
@@ -1204,7 +1210,7 @@ public class StepExecutor {
         } else {
             // Expression: bytes data = someVar / read('file')
             String expr = text.substring(eqIndex + 1).trim();
-            value = runtime.eval(wrapJsonLikeExpression(expr));
+            value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
             value = processEmbeddedExpressions(value);
         }
         runtime.setVariable(name, Json.toBytes(value));
@@ -1221,7 +1227,7 @@ public class StepExecutor {
         } else {
             // Expression: csv data = someVar
             String expr = text.substring(eqIndex + 1).trim();
-            Object value = runtime.eval(expr);
+            Object value = runtime.evalAuthored(expr);
             if (value instanceof byte[]) {
                 csvText = new String((byte[]) value, StandardCharsets.UTF_8);
             } else {
@@ -1243,7 +1249,7 @@ public class StepExecutor {
         } else {
             // Expression: yaml data = someVar
             String expr = text.substring(eqIndex + 1).trim();
-            Object value = runtime.eval(expr);
+            Object value = runtime.evalAuthored(expr);
             yamlText = value.toString();
         }
         Object result = DataUtils.fromYaml(yamlText);
@@ -1255,7 +1261,7 @@ public class StepExecutor {
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
         String expr = text.substring(eqIndex + 1).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(expr));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
         // a JSON round-trip would mangle non-JSON values: byte[] (writer crash), XML Node
         // (degrades to a toString garbage string), even a top-level string (not valid JSON)
         Object copy = StepUtils.deepCopy(value);
@@ -1282,7 +1288,7 @@ public class StepExecutor {
                 // V1 behavior: (expr) with parens means "keep this value even if null"
                 // Without parens, null values are skipped
                 boolean keepNull = expr.startsWith("(") && expr.endsWith(")");
-                Object value = runtime.eval(wrapJsonLikeExpression(expr));
+                Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
                 if (value != null || keepNull) {
                     row.put(entry.getKey(), value);
                 }
@@ -1321,7 +1327,7 @@ public class StepExecutor {
                 String valueExpr = row.get("value");
 
                 // Evaluate the replacement expression
-                Object replaceValue = runtime.eval(valueExpr);
+                Object replaceValue = runtime.evalAuthored(valueExpr);
                 String replacement = replaceValue != null ? replaceValue.toString() : "";
 
                 // If token is alphanumeric, wrap with < >
@@ -1367,7 +1373,7 @@ public class StepExecutor {
             }
 
             // Evaluate the replacement expression
-            Object replaceValue = runtime.eval(replaceExpr);
+            Object replaceValue = runtime.evalAuthored(replaceExpr);
             String replacement = replaceValue != null ? replaceValue.toString() : "";
 
             // If token is alphanumeric, wrap with < >
@@ -1384,7 +1390,7 @@ public class StepExecutor {
     // ========== Assertions ==========
 
     private void executeMatch(Step step) {
-        Result result = evalMatchString(step.getText(), step.getDocString());
+        Result result = matchString(step.getText(), step.getDocString());
         if (!result.pass) {
             throw new AssertionError(withCommentLabel(step, result.message));
         }
@@ -1419,6 +1425,20 @@ public class StepExecutor {
      *                    pass {@code null} from the JS API)
      */
     public Result evalMatchString(String expression, String docString) {
+        return runtime.withRuntimeText(() -> matchString(expression, docString));
+    }
+
+    /** {@link #evalMatchString} for the text of a step. */
+    private Result matchString(String expression, String docString) {
+        Set<String> outer = expectedLiteral;
+        try {
+            return matchStringLiteral(expression, docString);
+        } finally {
+            expectedLiteral = outer;
+        }
+    }
+
+    private Result matchStringLiteral(String expression, String docString) {
         MatchExpression expr = GherkinParser.parseMatchExpression(expression);
         XmlActual xml = idleXmlActual != null ? idleXmlActual : new XmlActual();
         idleXmlActual = null;
@@ -1429,6 +1449,7 @@ public class StepExecutor {
             xml = null;
         }
         Object expected;
+        expectedLiteral = Set.of();
         if (docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())) {
             // DocString provides the expected value (e.g. match foo contains deep """ {...} """)
             expected = evalMatchExpression(docString, true);
@@ -1437,10 +1458,15 @@ public class StepExecutor {
         }
         Match.Type matchType = Match.Type.valueOf(expr.getMatchTypeName());
         boolean matchEachEmptyAllowed = runtime.getConfig().isMatchEachEmptyAllowed();
-        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
-                matchType, actual, expected, matchEachEmptyAllowed, xml, runtime.markerPrograms());
         String expectedExpr = docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())
                 ? docString : expr.getExpectedExpr();
+        Set<String> literal = expectedLiteral;
+        if (expectedExpr != null && StepUtils.isSingleQuotedLiteral(expectedExpr.trim())) {
+            String quoted = expectedExpr.trim();
+            literal = Set.of(quoted.substring(1, quoted.length() - 1));
+        }
+        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
+                matchType, actual, expected, matchEachEmptyAllowed, xml, runtime.markerPrograms(literal));
         // fired before the caller throws, so a failed match still carries its evidence
         fireMatchEvent(matchType, expr.getActualExpr(), expectedExpr, actual, expected, result);
         return result;
@@ -1480,6 +1506,12 @@ public class StepExecutor {
     // An XmlActual that was told of no XML, kept for the next match's actual expression: most
     // read none. It is taken from here before it is handed to an evaluation.
     private XmlActual idleXmlActual;
+    // the strings of the literal whose embedded expressions are being resolved, or null: see evalEmbedded
+    private Set<String> embeddedLiteral;
+    // the strings of the JSON literal a match step wrote as its expected side: see ScenarioRuntime.markerPrograms
+    private Set<String> expectedLiteral = Set.of();
+    // the condition a step wrote, held by identity: one installed by text built at run time is not
+    private String authoredRetryUntil;
 
     private Object evalMatchExpression(String expr, boolean forMatch) {
         return evalMatchExpression(expr, forMatch, null);
@@ -1510,7 +1542,12 @@ public class StepExecutor {
                 Object value = Json.of(expr).value();
                 warnBareReferences(expr, value);
                 // Process embedded expressions like #(varName) in the parsed JSON
-                return processEmbeddedExpressions(value, false, forMatch);
+                Set<String> strings = runtime.admitsAuthored() ? literalStrings(value, new HashSet<>()) : null;
+                Object processed = withEmbeddedLiteral(strings, () -> processEmbeddedExpressions(value, false, forMatch));
+                if (forMatch && strings != null) {
+                    expectedLiteral = strings;
+                }
+                return processed;
             } catch (Exception e) {
                 // Fall through to JS eval if JSON parsing fails
             }
@@ -1659,7 +1696,7 @@ public class StepExecutor {
         Object result;
         try {
             String js = wrapJsonLikeExpression(expr);
-            result = xml == null ? runtime.eval(js) : evalPath(js, xml);
+            result = xml == null ? runtime.evalAuthored(js) : evalPath(js, xml);
         } catch (Exception e) {
             if (xml != null && xml.takePath() == XmlRead.ABSENT) {
                 xml.read(); // the error is that of a step from where the XML has nothing
@@ -1696,7 +1733,7 @@ public class StepExecutor {
                 // operator can misreport Java Map keys, so we cannot rely on it
                 // (a real null property looked like #notpresent).
                 try {
-                    Object base = runtime.eval(basePath);
+                    Object base = runtime.evalAuthored(basePath);
                     if (base instanceof Map<?, ?> baseMap) {
                         if (!baseMap.containsKey(propName)) {
                             return "#notpresent";
@@ -2042,7 +2079,8 @@ public class StepExecutor {
         // Handle XML literal - expression starting with <
         if (expr.startsWith("<")) {
             Object value = toXmlDoc(expr);
-            return processEmbeddedExpressions(value);
+            Set<String> strings = value instanceof Node node && runtime.admitsAuthored() ? xmlLiteralStrings(node) : null;
+            return withEmbeddedLiteral(strings, () -> processEmbeddedExpressions(value));
         }
 
         // Handle bare xpath on response: "//xpath" or "/xpath"
@@ -2067,7 +2105,8 @@ public class StepExecutor {
             try {
                 Object value = Json.of(expr).value();
                 warnBareReferences(expr, value);
-                return processEmbeddedExpressions(value);
+                Set<String> strings = runtime.admitsAuthored() ? literalStrings(value, new HashSet<>()) : null;
+                return withEmbeddedLiteral(strings, () -> processEmbeddedExpressions(value));
             } catch (Exception e) {
                 // Fall through to JS eval if JSON parsing fails (e.g., ES6 shorthand { id })
             }
@@ -2082,7 +2121,7 @@ public class StepExecutor {
         // IDE integration contract (debugger): JS from a def docstring is evaluated with the feature
         // as its source, so a breakpoint inside the docstring (e.g. in a function body) can stop.
         Object value = docStringStep == null
-                ? runtime.eval(wrapJsonLikeExpression(expr))
+                ? runtime.evalAuthored(wrapJsonLikeExpression(expr))
                 : runtime.evalDocString(wrapJsonLikeExpression(expr), docStringStep);
         if (value instanceof Map || value instanceof List) {
             // A JSON literal the user deliberately wrapped in round brackets is the documented
@@ -2107,7 +2146,7 @@ public class StepExecutor {
     }
 
     private void executeAssert(Step step) {
-        Object result = runtime.eval(step.getText());
+        Object result = runtime.evalAuthored(step.getText());
         if (result instanceof Boolean b) {
             String message = "assert failed: " + step.getText();
             fireMatchEvent(null, step.getText(), null, b, null, b ? Result.PASS : Result.fail(message));
@@ -2158,7 +2197,7 @@ public class StepExecutor {
     private void executePrint(Step step) {
         // Wrap in array to handle comma-separated expressions like: print 'foo', 'bar'
         // Without wrapping, JS comma operator would return only the last value
-        Object value = runtime.eval("[" + step.getText() + "]");
+        Object value = runtime.evalAuthored("[" + step.getText() + "]");
         if (value instanceof List<?> list) {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < list.size(); i++) {
@@ -2223,7 +2262,7 @@ public class StepExecutor {
 
     private void executeUrl(Step step) {
         String urlExpr = step.getText();
-        String url = (String) runtime.eval(urlExpr);
+        String url = (String) runtime.evalAuthored(urlExpr);
         http().url(url);
     }
 
@@ -2233,9 +2272,9 @@ public class StepExecutor {
         // e.g., path 'users', '123' becomes ['users', '123']
         Object path;
         if (pathExpr.contains(",")) {
-            path = runtime.eval("[" + pathExpr + "]");
+            path = runtime.evalAuthored("[" + pathExpr + "]");
         } else {
-            path = runtime.eval(pathExpr);
+            path = runtime.evalAuthored(pathExpr);
         }
         if (path instanceof List<?> list) {
             for (Object item : list) {
@@ -2250,7 +2289,7 @@ public class StepExecutor {
         String text = step.getText();
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
         // V1 behavior: a null value omits the query parameter instead of failing
         if (value == null) {
             return;
@@ -2331,7 +2370,7 @@ public class StepExecutor {
         String text = step.getText();
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
         if (value instanceof Map) {
             // V1 behavior: cookie foo = { value: 'bar', domain: '.abc.com' }
             Map<String, Object> map = (Map<String, Object>) value;
@@ -2356,7 +2395,7 @@ public class StepExecutor {
         String text = step.getText();
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
-        Object value = runtime.eval(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
         http().formField(name, value.toString());
     }
 
@@ -2379,13 +2418,14 @@ public class StepExecutor {
     private void executeRetryUntil(Step step) {
         String condition = step.getText().trim();
         http().retryUntil(condition);
+        authoredRetryUntil = runtime.isRuntimeText() ? null : condition;
     }
 
     private void executeSoapAction(Step step) {
         String text = step.getText();
         String action = "";
         if (text != null && !text.isBlank()) {
-            Object result = runtime.eval(text.trim());
+            Object result = runtime.evalAuthored(text.trim());
             action = result != null ? result.toString() : "";
         }
         boolean soap12 = SOAP_12_NS.equals(soapEnvelopeNamespace(http().getBody()));
@@ -2671,7 +2711,7 @@ public class StepExecutor {
             // Evaluate retry condition
             boolean conditionMet;
             try {
-                Object result = runtime.eval(retryUntil);
+                Object result = retryUntil == authoredRetryUntil ? runtime.evalAuthored(retryUntil) : runtime.eval(retryUntil);
                 conditionMet = Boolean.TRUE.equals(result);
             } catch (Exception e) {
                 logger.warn("retry condition evaluation failed: {}", e.getMessage());
@@ -2780,7 +2820,7 @@ public class StepExecutor {
         String name = text.substring(0, eqIndex).trim();
         String expr = text.substring(eqIndex + 1).trim();
 
-        Object value = runtime.eval(wrapJsonLikeExpression(expr));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
 
         Map<String, Object> multipartMap = new HashMap<>();
         multipartMap.put("name", name);
@@ -2970,7 +3010,7 @@ public class StepExecutor {
             // silently fall through and cause double-execution.
             Object evaluated = null;
             try {
-                evaluated = runtime.eval(firstToken);
+                evaluated = runtime.evalAuthored(firstToken);
             } catch (Exception e) {
                 // Not a valid JS expression, fall through to feature call
                 logger.debug("call target probe failed, treating as feature path: {}", e.getMessage());
@@ -3187,7 +3227,7 @@ public class StepExecutor {
                     rawPath = readArg.substring(1, readArg.length() - 1);
                 } else {
                     // a variable reference or expression, e.g. 'a-' + ext + '.feature'
-                    Object pathObj = runtime.eval(readArg);
+                    Object pathObj = runtime.evalAuthored(readArg);
                     rawPath = pathObj != null ? pathObj.toString() : readArg;
                 }
 
@@ -3209,7 +3249,7 @@ public class StepExecutor {
         } else {
             // Not a read() call - try evaluating as expression
             // Could be a variable that holds a feature path
-            Object result = runtime.eval(text);
+            Object result = runtime.evalAuthored(text);
             if (result instanceof String) {
                 parsePathAndTag((String) result, expr);
             } else {
@@ -3258,7 +3298,7 @@ public class StepExecutor {
     @SuppressWarnings("unchecked")
     private void executeDoc(Step step) {
         String text = step.getText();
-        Object value = runtime.eval(wrapJsonLikeExpression(text));
+        Object value = runtime.evalAuthored(wrapJsonLikeExpression(text));
         // karate.doc() expects either a string path or a map with 'read' key
         // Convert string to the expected format
         String html;
@@ -3341,7 +3381,7 @@ public class StepExecutor {
         // Bare variable / JS expression: return the live object so mutations made
         // after the configure step are reflected. Any embedded #(...) it carries is
         // left intact and resolved per-request on a fresh copy.
-        return runtime.eval(wrapJsonLikeExpression(expr));
+        return runtime.evalAuthored(wrapJsonLikeExpression(expr));
     }
 
     // ========== Browser Driver ==========
@@ -3360,7 +3400,7 @@ public class StepExecutor {
         }
 
         // Evaluate the expression to get the URL
-        Object result = runtime.eval(text.trim());
+        Object result = runtime.evalAuthored(text.trim());
         if (result == null) {
             throw new RuntimeException("driver URL evaluated to null: " + text);
         }
@@ -3682,6 +3722,71 @@ public class StepExecutor {
         return value;
     }
 
+    /** Runs {@code body} with {@code literal}, the strings of a literal the step wrote, as in {@link #evalEmbedded}. */
+    private Object withEmbeddedLiteral(Set<String> literal, java.util.function.Supplier<Object> body) {
+        Set<String> outer = embeddedLiteral;
+        embeddedLiteral = literal;
+        try {
+            return body.get();
+        } finally {
+            embeddedLiteral = outer;
+        }
+    }
+
+    /**
+     * An embedded expression can come out of run-time data as well as from the step: only one in a
+     * string the step's literal holds, {@code str}, goes through the Suite's parse cache.
+     */
+    private Object evalEmbedded(String str, String expr) {
+        return embeddedLiteral != null && embeddedLiteral.contains(str) ? runtime.evalAuthored(expr) : runtime.eval(expr);
+    }
+
+    /**
+     * The attribute values and trimmed text a parsed XML literal holds, from the node
+     * {@link #processXmlEmbeddedExpressions} starts at.
+     */
+    static Set<String> xmlLiteralStrings(Node root) {
+        Set<String> out = new HashSet<>();
+        Deque<Node> pending = new ArrayDeque<>();
+        Node start = root.getNodeType() == Node.DOCUMENT_NODE ? root.getFirstChild() : root;
+        if (start != null) {
+            pending.push(start);
+        }
+        while (!pending.isEmpty()) {
+            Node node = pending.pop();
+            String value = node.getNodeValue();
+            if (value != null) {
+                out.add(value.trim());
+            }
+            org.w3c.dom.NamedNodeMap attribs = node.getAttributes();
+            if (attribs != null) {
+                for (int i = 0; i < attribs.getLength(); i++) {
+                    out.add(attribs.item(i).getNodeValue());
+                }
+            }
+            for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
+                pending.push(child);
+            }
+        }
+        return out;
+    }
+
+    /** The strings a parsed JSON literal holds, keys apart, added to {@code out}. */
+    static Set<String> literalStrings(Object value, Set<String> out) {
+        if (value instanceof String str) {
+            out.add(str);
+        } else if (value instanceof Map<?, ?> map) {
+            for (Object v : map.values()) {
+                literalStrings(v, out);
+            }
+        } else if (value instanceof List<?> list) {
+            for (Object v : list) {
+                literalStrings(v, out);
+            }
+        }
+        return out;
+    }
+
     /**
      * Process a string that may contain embedded expressions.
      */
@@ -3695,7 +3800,7 @@ public class StepExecutor {
         if (str.startsWith("##(") && str.endsWith(")")) {
             String expr = str.substring(3, str.length() - 1);
             try {
-                Object result = runtime.eval(expr);
+                Object result = evalEmbedded(str, expr);
                 if (result == null) {
                     return REMOVE_MARKER;
                 }
@@ -3723,7 +3828,7 @@ public class StepExecutor {
         if (str.startsWith("#(") && str.endsWith(")")) {
             String expr = str.substring(2, str.length() - 1);
             try {
-                return runtime.eval(expr);
+                return evalEmbedded(str, expr);
             } catch (Exception e) {
                 // V1 parity: an embedded expression `#(...)` can be any
                 // valid JS — a bare identifier, a property chain, a ternary, a call —
@@ -3843,7 +3948,7 @@ public class StepExecutor {
             }
             Object value;
             try {
-                value = runtime.eval(expr);
+                value = evalEmbedded(str, expr);
             } catch (Exception e) {
                 if (lenient) {
                     // Leave the failing token (#(...) / ##(...)) verbatim and move on.
@@ -3886,7 +3991,7 @@ public class StepExecutor {
                     if (value.startsWith("#(") || optional) {
                         String expr = value.substring(optional ? 3 : 2, value.length() - 1);
                         try {
-                            Object result = runtime.eval(expr);
+                            Object result = evalEmbedded(value, expr);
                             if (optional && result == null) {
                                 toRemove.add(attrib);
                             } else {
@@ -3925,7 +4030,7 @@ public class StepExecutor {
                     boolean optional = value.startsWith("##(");
                     String expr = value.substring(optional ? 3 : 2, value.length() - 1);
                     try {
-                        Object result = runtime.eval(expr);
+                        Object result = evalEmbedded(value, expr);
                         if (optional && result == null) {
                             elementsToRemove.add(child);
                         } else if (result instanceof Node evalNode && child.getNodeType() != Node.CDATA_SECTION_NODE) {

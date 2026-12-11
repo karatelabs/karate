@@ -78,6 +78,7 @@ public class Step {
     private String docString;
     private int docStringLine = -1; // 0-indexed line in feature where docstring content starts
     private Table table;
+    private boolean runtimeData; // text, doc string or table took a value a dynamic outline computed
 
     public String getDebugInfo() {
         return feature + ":" + line;
@@ -308,6 +309,14 @@ public class Step {
 
     public boolean isFake() {
         return getIndex() == -1;
+    }
+
+    public boolean isRuntimeData() {
+        return runtimeData;
+    }
+
+    public void setRuntimeData(boolean runtimeData) {
+        this.runtimeData = runtimeData;
     }
 
     public boolean isSetup() {

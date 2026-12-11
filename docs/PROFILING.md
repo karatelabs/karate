@@ -352,6 +352,8 @@ Fix it by doing the work on the producing thread, not by bounding the queue.
 ### "Karate got slower"
 
 1. Run `call-accumulation` and `feature-spread` (`--iterations 2000`) on the commit and its parent.
+   On EC2 use `--iterations 10000` for CPU: 2000 finishes in about 2 s there, which is JIT-bound
+   and does not resolve `feature-spread` (sd 5% against a 4% difference).
    Use the `gatling-null` pair for per-execution CPU, and `--duration` with `--soak` for slowing
    over time.
 2. Diff the digests: *Allocation by site* first, *Hot methods* second.
@@ -433,7 +435,8 @@ laptop (10 cores, JDK 24, G1). Parity figures are in §0.
   re-take it before quoting.
 - The `http` pair allocates 190–215 MB plain against 460–560 MB Karate for 4000 requests (sampled).
   Most of it is the HTTP client. What leads the no-HTTP profile is parsing, and that is mostly JS
-  rather than Gherkin.
+  rather than Gherkin; the Suite's parsed-JS cache has since cut it from 60% to 32% of
+  `call-accumulation` allocation, so re-take the profile before choosing the next target.
 
 ---
 

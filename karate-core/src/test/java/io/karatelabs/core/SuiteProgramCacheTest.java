@@ -24,6 +24,8 @@
 package io.karatelabs.core;
 
 import io.karatelabs.common.Resource;
+import io.karatelabs.gherkin.Feature;
+import io.karatelabs.gherkin.Step;
 import io.karatelabs.js.DebugPointFactory;
 import io.karatelabs.js.Engine;
 import io.karatelabs.js.RunInterceptor;
@@ -32,8 +34,11 @@ import io.karatelabs.parser.ParserException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -102,13 +107,25 @@ class SuiteProgramCacheTest {
     void storesNoMoreThanTheSourceSizeBound() {
         Suite suite = TestUtils.createTestSuite();
         Engine engine = engine(true);
-        String comment = "/*" + "x".repeat((int) (Suite.MAX_PROGRAM_CHARS * 2 / 5)) + "*/ ";
-        Node first = suite.program(engine, Resource.text(comment + 1));
-        Node second = suite.program(engine, Resource.text(comment + 2));
-        assertSame(first, suite.program(engine, Resource.text(comment + 1)));
-        assertSame(second, suite.program(engine, Resource.text(comment + 2)));
-        Node over = suite.program(engine, Resource.text(comment + 3));
-        assertNotSame(over, suite.program(engine, Resource.text(comment + 3)), "full: parsed, not stored");
+        // each source exactly at the per-source cap, so the budget holds a whole number of them
+        String comment = "/*" + "x".repeat(Suite.MAX_PROGRAM_SOURCE_CHARS - 6) + "*/ ";
+        int fit = (int) (Suite.MAX_PROGRAM_CHARS / Suite.MAX_PROGRAM_SOURCE_CHARS);
+        for (int i = 0; i < fit; i++) {
+            Node kept = suite.program(engine, Resource.text(comment + i));
+            assertSame(kept, suite.program(engine, Resource.text(comment + i)));
+        }
+        Node over = suite.program(engine, Resource.text(comment + fit));
+        assertNotSame(over, suite.program(engine, Resource.text(comment + fit)), "full: parsed, not stored");
+    }
+
+    @Test
+    void oneSourceOverItsCapIsNotStored() {
+        Suite suite = TestUtils.createTestSuite();
+        Engine engine = engine(true);
+        String big = "/*" + "x".repeat(Suite.MAX_PROGRAM_SOURCE_CHARS) + "*/ 1";
+        assertNotSame(suite.program(engine, Resource.text(big)), suite.program(engine, Resource.text(big)));
+        Node small = suite.program(engine, Resource.text("1"));
+        assertSame(small, suite.program(engine, Resource.text("1")), "an oversized source takes none of the budget");
     }
 
     @Test
@@ -357,6 +374,260 @@ class SuiteProgramCacheTest {
         String errors = result.getErrors().toString();
         assertTrue(errors.contains("actual: 3"), errors);
         assertTrue(errors.contains("actual: 4"), errors);
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<String> cachedTexts(Suite suite) throws Exception {
+        Field field = Suite.class.getDeclaredField("programs");
+        field.setAccessible(true);
+        return ((Map<Suite.ProgramKey, Node>) field.get(suite)).keySet().stream()
+                .map(Suite.ProgramKey::text).toList();
+    }
+
+    static Suite runSuite(Path dir) {
+        Suite suite = TestUtils.testBuilder()
+                .path(dir.toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .buildSuite();
+        SuiteResult result = suite.run();
+        assertTrue(result.isPassed(), () -> result.getErrors().toString());
+        return suite;
+    }
+
+    // The JSON is built at run time, so no step text holds it: only the data path could cache it.
+    @Test
+    void textBuiltFromDataIsNotCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("data.feature"), """
+                Feature: data
+
+                Scenario: a JSON string read by a path
+                * def s = '{"pro' + 'be":1}'
+                * match $s.probe == 1
+                * def v = $s.probe
+                * match v == 1
+                * match karate.get('$s.probe') == 1
+                * def obj = { k0: 'a', k1: 'zz9' }
+                * def got = karate.repeat(2, function(i){ return karate.get('obj.k' + i) })
+                * match got == ['a', 'zz9']
+                * def matched = karate.match('obj.k' + 1 + " == 'zz' + 9")
+                * match matched.pass == true
+                """);
+        List<String> texts = cachedTexts(runSuite(dir));
+        assertFalse(texts.isEmpty());
+        assertTrue(texts.stream().noneMatch(t -> t.contains("{\"probe\":1}")), texts::toString);
+        assertTrue(texts.stream().noneMatch(t -> t.equals("obj.k0") || t.equals("obj.k1")), texts::toString);
+        assertFalse(texts.contains("'zz' + 9"), texts::toString);
+    }
+
+    static final String AUTHORED_FEATURE = """
+            Feature: authored
+
+            Background:
+            * def helper = read('helper.js')
+            * eval
+            \"""
+            karate.set('fromDoc', helper() + 1)
+            \"""
+            * karate.set('fromStep', fromDoc * 2)
+
+            Scenario: one
+            * match fromStep == 4
+
+            Scenario: two
+            * match fromStep == 4
+            """;
+
+    // A Background runs its steps in each scenario from the same lines, so the second scenario
+    // finds the first one's trees: one entry each, after two executions.
+    @Test
+    void authoredSourceIsCached(@TempDir Path dir) throws Exception {
+        String helper = "function(){ return 1 }";
+        Files.writeString(dir.resolve("helper.js"), helper);
+        Files.writeString(dir.resolve("authored.feature"), AUTHORED_FEATURE);
+        List<String> texts = cachedTexts(runSuite(dir));
+        for (String text : new String[]{helper, "read('helper.js')", "karate.set('fromStep', fromDoc * 2)"}) {
+            assertEquals(1, texts.stream().filter(text::equals).count(), () -> text + " in " + texts);
+        }
+        assertEquals(1, texts.stream().filter(t -> t.contains("karate.set('fromDoc', helper() + 1)")).count(),
+                texts::toString);
+    }
+
+    @Test
+    void authoredSourceOverItsCapIsNotCached(@TempDir Path dir) throws Exception {
+        String helper = "function(){ return 1 }\n/*" + "x".repeat(Suite.MAX_PROGRAM_SOURCE_CHARS) + "*/\n";
+        Files.writeString(dir.resolve("helper.js"), helper);
+        Files.writeString(dir.resolve("authored.feature"), AUTHORED_FEATURE);
+        List<String> texts = cachedTexts(runSuite(dir));
+        assertTrue(texts.stream().noneMatch(helper::equals));
+        assertTrue(texts.contains("read('helper.js')"), texts::toString);
+    }
+
+    // Both scenarios run the Background's match from the same lines: one entry each.
+    @Test
+    void authoredMatchSideAndMarkerAreCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("match.feature"), """
+                Feature: match
+
+                Background:
+                * def o = { a: 5, b: 6 }
+                * match o.a == '#? _ > 1'
+                * def p = { v: '#(o.b + 1)' }
+                * match [1, 2, 3] == '#[3]'
+
+                Scenario: one
+                * match o.b == 6
+
+                Scenario: two
+                * match o.b == 6
+                """);
+        List<String> texts = cachedTexts(runSuite(dir));
+        assertEquals(1, texts.stream().filter("o.a"::equals).count(), texts::toString);
+        assertEquals(1, texts.stream().filter("_ > 1"::equals).count(), texts::toString);
+        assertEquals(1, texts.stream().filter("o.b + 1"::equals).count(), texts::toString);
+        assertEquals(1, texts.stream().filter("3 == _"::equals).count(), texts::toString);
+    }
+
+    @Test
+    void markerAndMatchBuiltFromDataAreNotCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("match.feature"), """
+                Feature: match
+
+                Scenario: markers out of data
+                * def o = { a: 5, b: 6 }
+                * def marker = '#? _ ' + '> 0'
+                * match o.a == marker
+                * match o == { a: '#(marker)', b: 6 }
+                * def matched = karate.match('o.' + 'b' + " == '#? _ > ' + 3")
+                * match matched.pass == true
+                * def built = ({ y: '#(' + 'o.b * 7' + ')' })
+                * match built == { y: 42 }
+                """);
+        List<String> texts = cachedTexts(runSuite(dir));
+        assertFalse(texts.contains("_ > 0"), texts::toString);
+        assertFalse(texts.contains("o.b * 7"), texts::toString);
+        assertFalse(texts.contains("o.b"), texts::toString);
+        assertFalse(texts.contains("_ > 3"), texts::toString);
+    }
+
+    @Test
+    void twoFilesWithOneRelativePathAreTwoTrees(@TempDir Path dir) throws Exception {
+        Suite suite = TestUtils.createTestSuite();
+        for (String folder : new String[]{"a", "b"}) {
+            Files.createDirectories(dir.resolve(folder));
+            Files.writeString(dir.resolve(folder + "/helper.js"), "function(){ return 1 }");
+        }
+        // each relative to its own root, so both are helper.js: an error must still link its own file
+        Node a = suite.program(engine(true), Resource.from(dir.resolve("a/helper.js"), dir.resolve("a")));
+        Node b = suite.program(engine(true), Resource.from(dir.resolve("b/helper.js"), dir.resolve("b")));
+        assertNotSame(a, b);
+    }
+
+    // A dynamic outline's rows are computed, so what they put into a step is run-time data; a step
+    // they leave alone is the author's.
+    @Test
+    void dynamicOutlineValuesAreNotCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("rows.json"), "[{ \"n\": 17, \"m\": 42 }, { \"n\": 17, \"m\": 42 }]");
+        Files.writeString(dir.resolve("dynamic.feature"), """
+                Feature: dynamic
+
+                Scenario Outline: row
+                * def result = <n> + 25
+                * match result == '#? _ == <m>'
+                * eval
+                \"""
+                karate.set('doubled', <n> * 2)
+                \"""
+                * table rows
+                | v |
+                | <n> * 3 |
+                * def untouched = 1 + 1
+                * match rows[0].v == 51
+
+                Examples:
+                | read('rows.json') |
+                """);
+        List<String> texts = cachedTexts(runSuite(dir));
+        for (String data : new String[]{"17 + 25", "_ == 42", "17 * 2", "17 * 3"}) {
+            assertTrue(texts.stream().noneMatch(t -> t.contains(data)), () -> data + " in " + texts);
+        }
+        assertTrue(texts.contains("1 + 1"), texts::toString);
+    }
+
+    @Test
+    void markerInAComputedExpectedValueIsNotCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("computed.feature"), """
+                Feature: computed
+
+                Scenario: markers out of data
+                * def schema = '#? tr' + 'ue'
+                * match 1 == (schema || true)
+                * def schemas = [0, 0, 0, '#' + '[3]']
+                * match [1, 2, 3] == schemas[3]
+                """);
+        List<String> texts = cachedTexts(runSuite(dir));
+        assertFalse(texts.contains("true"), texts::toString);
+        assertFalse(texts.contains("3 == _"), texts::toString);
+    }
+
+    static Suite suiteOf(ScenarioRuntime sr) {
+        return sr.getFeatureRuntime().getSuite();
+    }
+
+    @Test
+    void retryConditionInstalledByEvalAsStepIsNotCached() throws Exception {
+        ScenarioRuntime sr = TestUtils.run("""
+                * def expected = 200
+                * url 'http://localhost/retry'
+                """);
+        String status = "" + 200;
+        assertTrue(sr.evalAsStep("retry until responseStatus == " + status).isPassed());
+        Step method = Feature.read(Resource.text("Feature:\nScenario:\n* method get"))
+                .getSection(0).getScenario().getSteps().get(0);
+        StepResult result = sr.getExecutor().execute(method);
+        assertTrue(result.isPassed(), result::getErrorMessage);
+        List<String> texts = cachedTexts(suiteOf(sr));
+        assertFalse(texts.contains("responseStatus == 200"), texts::toString);
+    }
+
+    @Test
+    void matchStringFromAJavaCallerIsNotCached() throws Exception {
+        ScenarioRuntime sr = TestUtils.run("* def o = { a: 9 }");
+        assertTrue(sr.getExecutor().evalMatchString("o.a == " + "1 + 8", null).pass);
+        assertFalse(cachedTexts(suiteOf(sr)).contains("1 + 8"));
+    }
+
+    @Test
+    void replayedDynamicStepIsNotCached(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("rows.json"), "[{ \"n\": 17 }]");
+        Files.writeString(dir.resolve("dynamic.feature"), """
+                Feature: dynamic
+
+                Scenario Outline: row
+                * def result = <n> + 25
+
+                Examples:
+                | read('rows.json') |
+                """);
+        java.util.concurrent.atomic.AtomicReference<ScenarioRuntime> captured = new java.util.concurrent.atomic.AtomicReference<>();
+        Suite suite = TestUtils.testBuilder()
+                .path(dir.toString())
+                .workingDir(dir)
+                .outputDir(dir.resolve("out"))
+                .listener(event -> {
+                    if (event instanceof ScenarioRunEvent sre) {
+                        captured.set(sre.source());
+                    }
+                    return true;
+                })
+                .buildSuite();
+        assertTrue(suite.run().isPassed());
+        ScenarioRuntime sr = captured.get();
+        Step step = sr.getScenario().getSteps().get(0);
+        assertTrue(step.isRuntimeData());
+        assertTrue(sr.getExecutor().execute(step).isPassed());
+        List<String> texts = cachedTexts(suite);
+        assertTrue(texts.stream().noneMatch(t -> t.contains("17 + 25")), texts::toString);
     }
 
 }

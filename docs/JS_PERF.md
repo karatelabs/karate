@@ -25,47 +25,17 @@ against them.
 
 ## To do, in order
 
-### 1. Parsed-JS reuse in karate-core
+### 1. Parsed-JS reuse in karate-core: done
 
-The largest known lever for real suites: one user's profile put JS parsing at ~13% of CPU samples.
-Step expressions, doc strings and `.js` helpers are lexed and parsed again on each execution.
+`Suite.program()` parses each author-written step expression, doc string, `.js` file, match actual
+side and marker once per suite; text built from run-time data is still parsed per eval. See
+DESIGN.md, *Caching*, and the `call-accumulation`, `js-helpers` and `match-markers` workloads.
 
-**Known:**
-
-- **Config is already done, and is the pattern to follow.** `Suite.ConfigScript` parses each config
-  file once per suite, and every scenario evaluates the shared AST.
-- A throwaway process-wide AST cache cut sampled allocation on `call-accumulation
-  --iterations 2000` from **8.04 GB to 5.33 GB**. That is the ceiling for that workload, which
-  has no HTTP.
-- Under Gatling it is not worth building: Karate's whole per-iteration overhead is ~1.4% at
-  50 ms server latency.
-- The engine seam exists: `Engine.parse(String)` and `Engine.eval(Node)`.
-- A `Node` tree is designed to be shared across engines. `slot` and `meta` are derived from
-  the source and race benignly (see the comments in `Node`); frames are per eval.
-  `ProgramFrameTest` pins sharing across engines and concurrent first analysis, for programs.
-
-**To measure first,** against current main: how often sources repeat (the hit rate), then CPU and
-wall-clock, which nobody has. A/B a suite-scoped prototype under `/usr/bin/time` on
-`call-accumulation` and `feature-spread`, two sizes each, plus a suite with realistic HTTP. The
-`js-*` rows cannot show this gain, because every source in them is unique.
-
-**To settle in a design:**
-
-- *Where the AST lives.* A cache keyed on source text needs a scope and a bound, because
-  `karate serve`, MCP and the IDE plugin outlive any suite and generated text would grow it
-  forever. Scoping it to the `Suite` avoids that. A field on `Step` needs no key, but pays only
-  if `Step` objects are reused, and today a call re-parses the callee, an outline row copies
-  its steps, and karate-gatling re-parses per execution.
-- *Identity.* The key must include the `leadingFunctionExpression` flag. `Engine.parse(String)`
-  takes neither that flag nor a `Resource`. The same text can occur in two files, and an error
-  must still name the right one.
-- *Eval paths a `Node` bypasses.* `eval(Node)` has no `XmlRead` callback, which `match` on XML
-  needs, and `Engine.parse` does not turn a parser stack overflow into a JS error as
-  `eval(String)` does. Preserve both, or leave them out of the first version.
-- *Placeholders.* `Scenario.replace()` rewrites step text, so a copied step must not inherit
-  its template's AST.
-- *Sharing tests for functions.* Concurrent calls around the deferred second-call analysis are
-  not pinned, and a shared AST makes them ordinary.
+Measured against its parent on one `c7g.4xlarge`, JDK 24, 4 alternating pairs at 10,000 scenarios:
+CPU −20.8% (sd 2.6) on `call-accumulation` and −14.1% (sd 2.5) on `feature-spread`; sampled
+allocation −54% (8.15 → 3.72 GB at 2000) and −28% (43.3 → 31.1 GB at 10,000). Frames under
+`io.karatelabs.parser` fell from 60% to 32% of `call-accumulation` allocation. Gatling gains nothing:
+`Runner.runFeature` builds a Suite per execution.
 
 ### 2. Refresh the Rhino comparison, then profile the mixed row
 

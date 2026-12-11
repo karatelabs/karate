@@ -58,7 +58,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContext {
 
@@ -103,6 +103,9 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     private final KarateConfig config;
 
     private Step currentStep;
+    // Above zero while text built at run time goes down the step paths: karate.get,
+    // karate.match(String) and evalAsStep. See evalAuthored.
+    private int runtimeText;
     private boolean stopped;
     private boolean aborted;
     private boolean skipBackground;
@@ -1521,8 +1524,37 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
 
     // ========== Execution Context ==========
 
+    /** Text that may be built from run-time data, such as a response body, is parsed on every eval. */
     public Object eval(String expression) {
-        return evalProgram(Resource.text(expression));
+        return karate.engine.eval(expression);
+    }
+
+    /**
+     * {@link #eval(String)} for text the test author wrote in a feature: a step, or a part of one
+     * such as a table cell. The Suite parses it once.
+     */
+    Object evalAuthored(String expression) {
+        return evalAuthored(Resource.text(expression));
+    }
+
+    private Object evalAuthored(Resource resource) {
+        Suite suite = authoredCache();
+        return suite == null ? karate.engine.eval(resource) : karate.engine.eval(suite.program(karate.engine, resource));
+    }
+
+    /** The Suite whose parse cache takes author text now, or null: no Suite, or the text is built at run time. */
+    private Suite authoredCache() {
+        return runtimeText > 0 || featureRuntime == null ? null : featureRuntime.getSuite();
+    }
+
+    /** Runs {@code body} with the text it evaluates as a step kept out of the Suite's parse cache. */
+    <T> T withRuntimeText(java.util.function.Supplier<T> body) {
+        runtimeText++;
+        try {
+            return body.get();
+        } finally {
+            runtimeText--;
+        }
     }
 
     /** Evaluates {@code resource} on this scenario's engine, through the Suite's parse cache when there is a Suite. */
@@ -1536,17 +1568,43 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
 
     /** {@link #eval(String)}, telling {@code read} what the expression read out of XML. */
     public Object eval(String expression, java.util.function.Consumer<io.karatelabs.js.XmlRead> read) {
-        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        return karate.engine.eval(expression, read);
+    }
+
+    /** {@link #evalAuthored(String)}, telling {@code read} what the expression read out of XML. */
+    Object evalAuthored(String expression, java.util.function.Consumer<io.karatelabs.js.XmlRead> read) {
+        Suite suite = authoredCache();
         if (suite == null) {
             return karate.engine.eval(expression, read);
         }
         return karate.engine.eval(suite.program(karate.engine, Resource.text(expression)), read);
     }
 
-    /** The parsed form of a marker's JS for this scenario's engine, from the Suite's cache; null without a Suite. */
-    Function<String, Node> markerPrograms() {
-        Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
-        return suite == null ? null : js -> suite.program(karate.engine, Resource.text(js));
+    /**
+     * The parsed form of a marker's JS for this scenario's engine, given the marker and its JS; null
+     * without a Suite. An expected value can carry markers out of run-time data, such as a response,
+     * so only a marker that is one of {@code literal}, the strings of the literal a step wrote as its
+     * expected side, comes from the Suite's cache.
+     */
+    BiFunction<String, String, Node> markerPrograms(Set<String> literal) {
+        Suite suite = authoredCache();
+        if (suite == null || literal.isEmpty()) {
+            return null;
+        }
+        return (marker, js) -> literal.contains(marker)
+                ? suite.program(karate.engine, Resource.text(js))
+                : karate.engine.parseProgram(Resource.text(js));
+    }
+
+    /** True when text the author wrote, evaluated now, would go to the Suite's parse cache. */
+    boolean admitsAuthored() {
+        Suite suite = authoredCache();
+        return suite != null && suite.debugInterceptor == null;
+    }
+
+    /** True while the text being evaluated as a step was built at run time: see withRuntimeText. */
+    boolean isRuntimeText() {
+        return runtimeText > 0;
     }
 
     /**
@@ -1562,7 +1620,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         // step.getLine() is 1-indexed, convert to 0-indexed for the Resource lineOffset
         int lineOffset = step.getLine() - 1;
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(expression, featureResource, lineOffset);
-        return evalProgram(embedded);
+        return evalAuthored(embedded);
     }
 
     /**
@@ -1614,7 +1672,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         fakeStep.setDocStringLine(parsed.getDocStringLine());
         fakeStep.setTable(parsed.getTable());
         fakeStep.setComments(parsed.getComments());
-        return executor.execute(fakeStep);
+        return withRuntimeText(() -> executor.execute(fakeStep));
     }
 
     /**
@@ -1630,7 +1688,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         }
         String text = alignToSourceLines(expression, featureResource, step.getDocStringLine());
         io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(text, featureResource, lineOffset);
-        return evalProgram(embedded);
+        return evalAuthored(embedded);
     }
 
     /**

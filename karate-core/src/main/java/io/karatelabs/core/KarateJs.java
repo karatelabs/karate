@@ -556,7 +556,8 @@ public class KarateJs extends KarateJsBase implements PerfContext {
                 // so an XML or JSON-string variable silently answered nothing.
                 ScenarioRuntime rt = liveRuntime();
                 try {
-                    result = rt == null ? engine.eval(expr) : rt.getExecutor().evalKarateExpression(expr);
+                    result = rt == null ? engine.eval(expr)
+                            : rt.withRuntimeText(() -> rt.getExecutor().evalKarateExpression(expr));
                 } catch (Exception e) {
                     // v1 parity: karate.get swallows evaluation errors and answers null
                     result = null;

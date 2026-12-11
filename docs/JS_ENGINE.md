@@ -3028,6 +3028,10 @@ Object result = engine.eval("1 + 2");
 // result = 3
 ```
 
+### Sharing a parsed program
+
+`Engine.parseProgram(Resource)` parses as `eval` would; `eval(Node)` and `eval(Node, Consumer<XmlRead>)` run that tree on any engine with the same `leadingFunctionExpression` setting. An embedder may share one tree across threads and engines (karate-core's Suite does), so a `Node` is read-only after parse, apart from lazily computed fields such as `slot` and `meta` that every thread derives identically from the source, so a race is benign. Per-eval state lives in frames, never on the tree.
+
 ### Java Interop
 
 ```java

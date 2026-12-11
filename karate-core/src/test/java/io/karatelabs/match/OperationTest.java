@@ -12,7 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -58,7 +58,7 @@ class OperationTest {
         Engine engine = new Engine();
         engine.put("min", 1);
         List<String> parsed = new ArrayList<>();
-        Function<String, Node> programs = js -> {
+        BiFunction<String, String, Node> programs = (marker, js) -> {
             parsed.add(js);
             return engine.parseProgram(Resource.text(js));
         };

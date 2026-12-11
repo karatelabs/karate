@@ -34,7 +34,7 @@ import org.w3c.dom.Node;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.*;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -53,7 +53,7 @@ public class Operation {
     boolean pass = true;
     private String failReason;
     private Engine sandbox; // root only: where the policy sends markers it does not trust
-    Function<String, io.karatelabs.parser.Node> programs; // root only: parsed markers for engine, or null; Node is taken by DOM
+    private final BiFunction<String, String, io.karatelabs.parser.Node> programs; // root only: parsed markers for engine, or null; Node is taken by DOM
     private final XmlActual xmlActual; // root only: null unless the actual value was read out of XML by a path
     private Xml.ElementMap asItIs; // root only: the pair a marker is being matched against whole, not reduced beneath
     private boolean partToXml; // root only: a part read out of XML is being matched against expected XML
@@ -72,21 +72,23 @@ public class Operation {
 
     /** {@code rootPath} names the actual value in failure paths, e.g. {@code $.monthlyPremium}; XML roots stay {@code /}. */
     Operation(Engine engine, MarkerPolicy policy, String rootPath, Match.Type type, Value actual, Value expected, boolean matchEachEmptyAllowed) {
-        this(engine, policy, null, rootPath, type, actual, expected, matchEachEmptyAllowed, null);
+        this(engine, policy, null, rootPath, type, actual, expected, matchEachEmptyAllowed, null, null);
     }
 
-    /** The root of a match whose actual value a path read out of XML. */
-    Operation(Engine engine, MarkerPolicy policy, String rootPath, Match.Type type, Value actual, Value expected, boolean matchEachEmptyAllowed, XmlActual xmlActual) {
-        this(engine, policy, null, rootPath, type, actual, expected, matchEachEmptyAllowed, xmlActual);
+    /** The root of a match whose actual value a path read out of XML, if {@code xmlActual} is not null. */
+    Operation(Engine engine, MarkerPolicy policy, String rootPath, Match.Type type, Value actual, Value expected, boolean matchEachEmptyAllowed, XmlActual xmlActual,
+              BiFunction<String, String, io.karatelabs.parser.Node> programs) {
+        this(engine, policy, null, rootPath, type, actual, expected, matchEachEmptyAllowed, xmlActual, programs);
     }
 
     Operation(MatchContext context, Match.Type type, Value actual, Value expected, boolean matchEachEmptyAllowed) {
-        this(null, null, context, null, type, actual, expected, matchEachEmptyAllowed, null);
+        this(null, null, context, null, type, actual, expected, matchEachEmptyAllowed, null, null);
     }
 
     private Operation(Engine engine, MarkerPolicy policy, MatchContext context, String rootPath, Match.Type type, Value actual, Value expected,
-                      boolean matchEachEmptyAllowed, XmlActual xmlActual) {
+                      boolean matchEachEmptyAllowed, XmlActual xmlActual, BiFunction<String, String, io.karatelabs.parser.Node> programs) {
         this.type = type;
+        this.programs = programs;
         this.actual = actual;
         this.expected = expected;
         this.matchEachEmptyAllowed = matchEachEmptyAllowed;
@@ -123,8 +125,8 @@ public class Operation {
         engine.put("$", context.root.actual.getValue());
         engine.put("_", underscore);
         try {
-            Function<String, io.karatelabs.parser.Node> programs = context.root.programs;
-            return programs != null && engine == context.engine ? engine.eval(programs.apply(expr)) : engine.eval(expr);
+            BiFunction<String, String, io.karatelabs.parser.Node> programs = context.root.programs;
+            return programs != null && engine == context.engine ? engine.eval(programs.apply(marker, expr)) : engine.eval(expr);
         } catch (RuntimeException e) {
             throw engine == context.engine ? e : context.policy.untrustedFailure(e);
         } finally {

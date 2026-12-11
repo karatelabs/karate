@@ -129,6 +129,8 @@ Safe to re-run, and re-running fixes ssh access after your address changes.
 ### 4.2 bootstrap
 
 Applies kernel settings, installs the JDK, clones and builds. `--rebuild` only refreshes the source.
+The build needs Maven 3.9 or later and AL2023's `dnf` ships 3.8.4, so the build step fails until
+Maven 3.9 is installed on the host by hand.
 
 | Setting | Why |
 |---|---|

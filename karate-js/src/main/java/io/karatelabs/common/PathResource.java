@@ -46,7 +46,8 @@ public class PathResource implements Resource {
     // lazy, unless overlay
     private byte[] bytes;
     private String text;
-    private String[] lines;
+    // volatile and read once, as in MemoryResource: a shared parsed tree reports errors from any thread
+    private volatile String[] lines;
 
     /**
      * Creates a PathResource with working directory as root.
@@ -259,10 +260,12 @@ public class PathResource implements Resource {
 
     @Override
     public String getLine(int index) {
-        if (lines == null) {
-            lines = LINE_BREAK.split(getText());
+        String[] temp = lines;
+        if (temp == null) {
+            temp = LINE_BREAK.split(getText());
+            lines = temp;
         }
-        return lines[index];
+        return temp[index];
     }
 
     @Override

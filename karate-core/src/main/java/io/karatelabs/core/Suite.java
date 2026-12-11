@@ -134,13 +134,18 @@ public class Suite {
 
     // The parsed form of each step expression, doc string and .js file, shared by every scenario
     // in this Suite. A source that runs again (a Background, an outline row, a called feature, a
-    // helper read in every scenario) is not parsed again. Bounded by count and by source size, as
+    // helper read in every scenario) is not parsed again. Only source the test author wrote comes
+    // here, never text built from run-time data such as a response body (see
+    // ScenarioRuntime.evalAuthored). Bounded by count and by source size, as
     // a tree retains roughly 70 bytes per source character: once full, new sources are parsed per
     // eval as before. See program().
     private final Map<ProgramKey, Node> programs = new ConcurrentHashMap<>();
     private final AtomicLong programChars = new AtomicLong();
     static final int MAX_PROGRAMS = 4096;
     static final long MAX_PROGRAM_CHARS = 512 * 1024;
+    // One source may take at most an eighth of the budget: some 4 MB of tree, and many times the
+    // size of a real helper file, which runs to a few thousand characters.
+    static final int MAX_PROGRAM_SOURCE_CHARS = (int) (MAX_PROGRAM_CHARS / 8);
 
     // ========== Runtime State (mutable, private) ==========
 
@@ -570,10 +575,11 @@ public class Suite {
     /**
      * What a parsed tree carries besides its shape: the file and line its tokens report in errors,
      * stack traces and debug points, and the parser setting that shaped it. The same text in
-     * another file or on another line is another tree. {@code file} because errors name a file
-     * but print {@code <eval>} for anything else, such as a jar entry with the same path.
+     * another file or on another line is another tree. {@code file}, the location of a file and
+     * null for anything else, because errors link the file but print {@code <eval>} for anything
+     * else (a memory or HTTP resource), and two files can share a relative path.
      */
-    record ProgramKey(String text, String path, int lineOffset, boolean file, boolean leadingFunctionExpression) {
+    record ProgramKey(String text, String path, int lineOffset, java.net.URI file, boolean leadingFunctionExpression) {
     }
 
     /**
@@ -587,12 +593,13 @@ public class Suite {
             return engine.parseProgram(resource);
         }
         ProgramKey key = new ProgramKey(resource.getText(), resource.getRelativePath(),
-                resource.getLineOffset(), resource.isFile(), engine.isLeadingFunctionExpression());
+                resource.getLineOffset(), resource.isFile() ? resource.getUri() : null, engine.isLeadingFunctionExpression());
         Node program = programs.get(key);
         if (program == null) {
             program = engine.parseProgram(resource);
             int chars = key.text().length();
-            if (programs.size() < MAX_PROGRAMS && programChars.get() + chars <= MAX_PROGRAM_CHARS) {
+            if (chars <= MAX_PROGRAM_SOURCE_CHARS && programs.size() < MAX_PROGRAMS
+                    && programChars.get() + chars <= MAX_PROGRAM_CHARS) {
                 Node raced = programs.putIfAbsent(key, program);
                 if (raced != null) {
                     program = raced;
