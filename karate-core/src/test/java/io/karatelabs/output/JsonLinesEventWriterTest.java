@@ -341,6 +341,8 @@ class JsonLinesEventWriterTest {
 
         Path reportDir = tempDir.resolve("reports");
 
+        // step events are not written to the file, a listener reads the same JSON form
+        List<Object> stepExitStatuses = new java.util.concurrent.CopyOnWriteArrayList<>();
         Locale saved = Locale.getDefault();
         // Turkish lower-cases I to a dotless ı, so FAILED would read "faıled"
         Locale.setDefault(Locale.forLanguageTag("tr-TR"));
@@ -350,6 +352,12 @@ class JsonLinesEventWriterTest {
                     .outputDir(reportDir)
                     .outputJsonLines(true)
                     .outputConsoleSummary(false)
+                    .listener(event -> {
+                        if (event.getType() == io.karatelabs.core.RunEventType.STEP_EXIT) {
+                            stepExitStatuses.add(event.toJson().get("status"));
+                        }
+                        return true;
+                    })
                     .parallel(1);
         } finally {
             Locale.setDefault(saved);
@@ -375,6 +383,7 @@ class JsonLinesEventWriterTest {
                 .map(sr -> ((Map<?, ?>) sr.get("result")).get("status"))
                 .toList();
         assertEquals(List.of("failed", "skipped"), statuses);
+        assertTrue(stepExitStatuses.contains("failed"), "step exit statuses: " + stepExitStatuses);
     }
 
     @Test

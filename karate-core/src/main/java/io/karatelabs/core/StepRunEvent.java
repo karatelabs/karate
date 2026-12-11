@@ -26,6 +26,7 @@ package io.karatelabs.core;
 import io.karatelabs.gherkin.Step;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -81,7 +82,7 @@ public record StepRunEvent(
             map.put("text", step.getText());
         }
         if (type == RunEventType.STEP_EXIT && result != null) {
-            map.put("status", result.getStatus().name().toLowerCase());
+            map.put("status", result.getStatus().name().toLowerCase(Locale.ROOT));
             map.put("durationMillis", result.getDurationMillis());
         }
         return map;

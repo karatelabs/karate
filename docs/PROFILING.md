@@ -106,7 +106,8 @@ rm -rf karate-profiling/target/profiling/*/jfr-repo
 rm -rf karate-profiling/target/profiling karate-profiling/target/karate-reports*
 
 # scratch features left behind by runs that were killed
-rm -rf "${TMPDIR:-/tmp}"/karate-feature-spread-* "${TMPDIR:-/tmp}"/karate-report-cost-*
+rm -rf "${TMPDIR:-/tmp}"/karate-feature-spread-* "${TMPDIR:-/tmp}"/karate-report-cost-* \
+  "${TMPDIR:-/tmp}"/karate-suite-soak-*
 ```
 
 A new workload that builds its own `Runner` must turn off `backupOutputDir` (see
