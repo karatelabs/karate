@@ -23,13 +23,15 @@
  */
 package io.karatelabs.common;
 
+import java.util.Locale;
+
 /**
  * Operating system detection utilities.
  * Provides platform-specific checks used throughout Karate.
  */
 public class OsUtils {
 
-    public static final String OS_NAME = System.getProperty("os.name").toLowerCase();
+    public static final String OS_NAME = System.getProperty("os.name").toLowerCase(Locale.ROOT);
     public static final String USER_HOME = System.getProperty("user.home");
 
     private OsUtils() {

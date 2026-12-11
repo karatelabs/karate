@@ -2167,8 +2167,8 @@ with root-locale `DecimalFormatSymbols` (a bare `DecimalFormat` prints
 capitalises a bean property name with `Locale.ROOT` too (`JavaUtils`), or
 `p.id` looks for `getİd` and reads `null`. New engine code that case-converts
 or formats a number follows the same rule; check with
-`-DargLine="-Duser.language=tr -Duser.country=TR"`. Not yet swept:
-`common/OsUtils`, `common/ResourceType`, `common/StringUtils`.
+`-DargLine="-Duser.language=tr -Duser.country=TR"`. The `common` package
+follows it too (`OsUtils`, `ResourceType`, `StringUtils`; `DefaultLocaleTest`).
 
 ### BigInt
 

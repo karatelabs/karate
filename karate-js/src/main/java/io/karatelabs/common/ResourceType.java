@@ -26,6 +26,7 @@ package io.karatelabs.common;
 import org.w3c.dom.Node;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 
@@ -85,7 +86,7 @@ public enum ResourceType {
         if (pos == -1 || pos == path.length() - 1) {
             return null;
         }
-        String extension = path.substring(pos + 1).trim().toLowerCase();
+        String extension = path.substring(pos + 1).trim().toLowerCase(Locale.ROOT);
         return EXTENSION_MAP.get(extension);
     }
 
@@ -142,7 +143,7 @@ public enum ResourceType {
         if (ct == null) {
             return null;
         }
-        ct = ct.toLowerCase();
+        ct = ct.toLowerCase(Locale.ROOT);
         for (ResourceType rt : ResourceType.values()) {
             if (ct.equals(rt.contentType)) {
                 return rt;

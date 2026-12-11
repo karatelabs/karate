@@ -170,7 +170,7 @@ public class StringUtils {
         if (name == null) {
             return "";
         }
-        return name.replaceAll("[\\s_\\\\/:<>\"\\|\\?\\*]", "-").toLowerCase();
+        return name.replaceAll("[\\s_\\\\/:<>\"\\|\\?\\*]", "-").toLowerCase(Locale.ROOT);
     }
 
     public static Pair<String> splitByFirstLineFeed(String text) {
@@ -492,9 +492,9 @@ public class StringUtils {
         if (bytes < 1024) {
             return bytes + " bytes";
         } else if (bytes < 1024 * 1024) {
-            return String.format("%.1f KB", bytes / 1024.0);
+            return String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0);
         } else {
-            return String.format("%.1f MB", bytes / (1024.0 * 1024));
+            return String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024));
         }
     }
 
