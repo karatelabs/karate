@@ -2156,6 +2156,20 @@ comes first — a null / undefined base throws before any user `toString`. For
 inc/dec convert once before the read (`S11.13.2_A7.*_T3/T4`,
 `S11.3.1_A6_T3`). `in` rejects a non-object target first.
 
+### Default-locale independence
+
+Script results never depend on the JVM default locale. `toFixed` formats
+with root-locale `DecimalFormatSymbols` (a bare `DecimalFormat` prints
+`1,00` on `de_DE` / `es_ES`); `toExponential` / `toPrecision` already used
+`Locale.ROOT`. `String.prototype.toLowerCase` / `toUpperCase` pass
+`Locale.ROOT`, since under `tr_TR` a bare call maps `I` to dotless `ı`; only
+`toLocaleLowerCase` / `toLocaleUpperCase` read the default locale. The bridge
+capitalises a bean property name with `Locale.ROOT` too (`JavaUtils`), or
+`p.id` looks for `getİd` and reads `null`. New engine code that case-converts
+or formats a number follows the same rule; check with
+`-DargLine="-Duser.language=tr -Duser.country=TR"`. Not yet swept:
+`common/OsUtils`, `common/ResourceType`, `common/StringUtils`.
+
 ### BigInt
 
 **BigInt rides on `java.math.BigInteger` with type-tested dispatch.**

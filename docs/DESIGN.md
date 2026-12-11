@@ -185,6 +185,12 @@ Source: `ScenarioRuntime.isDryRunSkip()`, `KarateJsBase.getSuiteData()`.
 
 ---
 
+## Locale Independence
+
+Output and name matching must not depend on the JVM default locale. Case conversion of anything that is not user prose (enum names such as step status, header names, content types, file extensions) passes `Locale.ROOT`: under `tr_TR` a bare `toLowerCase()` turns `I` into dotless `ı`, so `FAILED` reads `faıled` and `X-API-KEY` stops matching its mask. Number formatting that reaches reports or logs uses root-locale symbols. To check a change, run the module under `-DargLine="-Duser.language=tr -Duser.country=TR"`. The JS engine's side of the rule is in [JS_ENGINE.md](./JS_ENGINE.md) "Default-locale independence".
+
+---
+
 ## karate.* API
 
 150+ methods on the `karate` object. Key categories:
