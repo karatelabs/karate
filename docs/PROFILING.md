@@ -38,6 +38,7 @@ requests.
 | C5 | No leak in karate-gatling | Live set −2.3 MB, descriptors flat, over 1 h and 1.36 M iterations | Pooled, 10 ms tier |
 | C6 | Reported latencies are the server's | Percentiles match the injected latency | Karate's own work falls between `PerfEvent` brackets, so it can never reach a percentile |
 | C7 | Capacity costs ~2× CPU | 1.57× CPU per iteration at 8 users, 1.94× at 32 | Invisible below saturation. At an injector's ceiling it means about half the virtual users per host |
+| C8 | A Runner suite parses each authored JS source once | CPU **−20.8%** `call-accumulation`, **−14.1%** `feature-spread` (10,000 scenarios, 4 pairs, sd 2.6 and 2.5); sampled allocation −54% and −28% | One host, no HTTP, December 2026, build `27545288f` against `6d3727a67`. Runner only: Gatling builds a Suite per execution and gains nothing. At 2000 scenarios `feature-spread` does not resolve |
 
 **To quote it:** *within ~1.5% of vanilla Gatling's throughput at 50 ms server latency and payloads
 up to ~1 KB (2.3% at 64 KB); latencies reported are the server's; no leak under sustained load;
