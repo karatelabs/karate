@@ -26,6 +26,7 @@ package io.karatelabs.js;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -80,8 +81,8 @@ class JsStringPrototype extends Prototype {
         install("matchAll", 1, this::matchAll);
         install("search", 1, this::search);
         install("valueOf", 0, this::valueOf);
-        install("toLocaleLowerCase", 0, this::toLowerCase);
-        install("toLocaleUpperCase", 0, this::toUpperCase);
+        install("toLocaleLowerCase", 0, this::toLocaleLowerCase);
+        install("toLocaleUpperCase", 0, this::toLocaleUpperCase);
         install("at", 1, this::at);
         install("toString", 0, this::valueOf);
         install("normalize", 0, this::normalize);
@@ -422,12 +423,22 @@ class JsStringPrototype extends Prototype {
         return s.substring(start, end);
     }
 
+    // Locale.ROOT: the spec's mapping is locale-independent, and a Turkish default locale would
+    // turn 'TITLE' into 'tıtle'. The toLocale* pair below keep the default locale.
     private Object toLowerCase(Context context, Object[] args) {
-        return thisString(context, "toLowerCase").toLowerCase();
+        return thisString(context, "toLowerCase").toLowerCase(Locale.ROOT);
     }
 
     private Object toUpperCase(Context context, Object[] args) {
-        return thisString(context, "toUpperCase").toUpperCase();
+        return thisString(context, "toUpperCase").toUpperCase(Locale.ROOT);
+    }
+
+    private Object toLocaleLowerCase(Context context, Object[] args) {
+        return thisString(context, "toLocaleLowerCase").toLowerCase();
+    }
+
+    private Object toLocaleUpperCase(Context context, Object[] args) {
+        return thisString(context, "toLocaleUpperCase").toUpperCase();
     }
 
     private Object trim(Context context, Object[] args) {
