@@ -37,6 +37,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.util.*;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 public class HttpRequestBuilder implements SimpleObject {
@@ -48,6 +49,8 @@ public class HttpRequestBuilder implements SimpleObject {
     private Map<String, List<String>> headers;
     private MultiPartBuilder multiPart;
     private Object body;
+    // applied to the body once, at the first build: see body(Object, UnaryOperator)
+    private UnaryOperator<Object> bodyResolver;
     private Set<Cookie> cookies;
     private String charset;
     private AuthHandler authHandler;
@@ -69,6 +72,7 @@ public class HttpRequestBuilder implements SimpleObject {
         headers = null;
         multiPart = null;
         body = null;
+        bodyResolver = null;
         cookies = null;
         // charset stays: it is the configured default (`configure charset`), not one request's state
         authHandler = null;
@@ -96,6 +100,8 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public HttpRequestBuilder copy() {
+        // a copy is a snapshot (retry restores from it): every attempt sends one resolved body
+        resolveBody();
         HttpRequestBuilder hrb = new HttpRequestBuilder(client);
         hrb.configSupplier = configSupplier;
         hrb.url = url;
@@ -121,6 +127,7 @@ public class HttpRequestBuilder implements SimpleObject {
         this.headers = source.headers;
         this.multiPart = source.multiPart;
         this.body = source.body;
+        this.bodyResolver = null;
         this.cookies = source.cookies;
         this.charset = source.charset;
         this.authHandler = source.authHandler;
@@ -189,7 +196,7 @@ public class HttpRequestBuilder implements SimpleObject {
 
     public HttpResponse invoke(String method, Object body) {
         this.method = method;
-        this.body = body;
+        body(body);
         return invoke();
     }
 
@@ -247,13 +254,31 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public HttpRequestBuilder body(Object body) {
+        return body(body, null);
+    }
+
+    /**
+     * A body that is read when the request is first built, not now: {@code resolver} turns it
+     * into the body sent, once, at the first build (whichever path builds it), so a change made
+     * to the object in between is sent. A {@link #copy} resolves it first, so a retry restoring
+     * from the copy sends the same body. Replacing the body or resetting the builder drops the
+     * resolver.
+     */
+    public HttpRequestBuilder body(Object body, UnaryOperator<Object> resolver) {
         this.body = body;
+        this.bodyResolver = resolver;
         return this;
     }
 
+    private void resolveBody() {
+        if (bodyResolver != null) {
+            body = bodyResolver.apply(body);
+            bodyResolver = null;
+        }
+    }
+
     public HttpRequestBuilder bodyJson(String json) {
-        this.body = Json.of(json).value();
-        return this;
+        return body(Json.of(json).value());
     }
 
     public HttpClient getClient() {
@@ -532,6 +557,7 @@ public class HttpRequestBuilder implements SimpleObject {
         if (url == null) {
             throw new RuntimeException("incomplete http request, 'url' not set");
         }
+        resolveBody();
         if (method == null) {
             if (multiPart != null && multiPart.isMultipart()) {
                 method = "POST";
@@ -790,7 +816,7 @@ public class HttpRequestBuilder implements SimpleObject {
     private JavaInvokable method() {
         return args -> {
             if (args.length > 1) {
-                body = args[1];
+                body(args[1]);
             }
             if (args.length > 0) {
                 method = args[0] + "";

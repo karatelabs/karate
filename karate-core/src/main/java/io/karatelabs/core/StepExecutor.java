@@ -2053,6 +2053,18 @@ public class StepExecutor {
      *                      and line (see {@link ScenarioRuntime#evalDocString}).
      */
     Object evalKarateExpression(String expr, Step docStringStep) {
+        return evalKarateExpression(expr, docStringStep, false);
+    }
+
+    /** A JS result held as the object itself, its embedded expressions not yet resolved. */
+    private record LiveValue(Object value) {
+    }
+
+    /**
+     * @param live true to answer a {@link LiveValue} for a Map or List that a JS expression
+     *             (not a literal the step wrote) evaluates to: see {@link #executeRequest}
+     */
+    private Object evalKarateExpression(String expr, Step docStringStep, boolean live) {
         if (expr == null || expr.isEmpty()) {
             return null;
         }
@@ -2125,6 +2137,11 @@ public class StepExecutor {
                 ? runtime.evalAuthored(wrapJsonLikeExpression(expr))
                 : runtime.evalDocString(wrapJsonLikeExpression(expr), docStringStep);
         if (value instanceof Map || value instanceof List) {
+            // a literal the step wrote - ES6 shorthand fallen through from above, or JSON in
+            // round brackets - has no source object to keep live: it is resolved now
+            if (live && !StringUtils.looksLikeJson(expr) && !isParenWrappedJson(expr)) {
+                return new LiveValue(value);
+            }
             // A JSON literal the user deliberately wrapped in round brackets is the documented
             // escape hatch for building a re-usable schema: the brackets exist precisely to keep
             // an optional '##(chunk)' reference alive until the match. Everything else reaching
@@ -2412,8 +2429,18 @@ public class StepExecutor {
 
     private void executeRequest(Step step) {
         String expr = step.getDocString() != null ? step.getDocString() : step.getText();
-        Object body = evalKarateExpression(expr);
-        http().body(body);
+        // v1 parity: a body a JS expression evaluates to (`request form`) is the object itself,
+        // read when the request is built, so a `set` or JS assignment to it between `request`
+        // and `method` is sent - the pattern of a body declared once in a Background and changed
+        // per Scenario. Its embedded expressions are resolved then, onto a copy (resolveLive), by
+        // whichever path builds the request (`method`, karate.http()). Any other body - a literal
+        // the step wrote, a call / $ / get result - is resolved now, as before, and only once.
+        Object body = evalKarateExpression(expr, null, true);
+        if (body instanceof LiveValue live) {
+            http().body(live.value(), this::resolveLive);
+        } else {
+            http().body(body);
+        }
     }
 
     private void executeRetryUntil(Step step) {
@@ -2521,7 +2548,7 @@ public class StepExecutor {
                 applyCookiesFromMap(cookieMap);
             }
         } else if (configCookies instanceof Map<?, ?> cookieMap) {
-            applyCookiesFromMap(resolveConfigMap(cookieMap));
+            applyCookiesFromMap((Map<?, ?>) resolveLive(cookieMap));
         }
 
         // Apply configured headers - may be a Map or a JsCallable
@@ -2534,7 +2561,7 @@ public class StepExecutor {
                 http().headers((Map<String, Object>) headersMap);
             }
         } else if (configHeaders instanceof Map<?, ?> headersMap) {
-            http().headers(resolveConfigMap(headersMap));
+            http().headers((Map<String, Object>) resolveLive(headersMap));
         }
         if (soap12) {
             // SOAP 1.2 carries the action in the Content-Type, whichever source set the header
@@ -3385,6 +3412,16 @@ public class StepExecutor {
         return runtime.evalAuthored(wrapJsonLikeExpression(expr));
     }
 
+    /**
+     * Resolve the embedded expressions of a value held live - a {@code request} body, configured
+     * headers or cookies - for the request being built, onto a fresh copy: mutations made to the
+     * source object since are sent, and the source object is never changed (by resolution, or
+     * by per-request header/cookie additions).
+     */
+    private Object resolveLive(Object value) {
+        return value instanceof Map || value instanceof List ? processEmbeddedExpressions(value, true) : value;
+    }
+
     // ========== Browser Driver ==========
 
     /**
@@ -3603,18 +3640,6 @@ public class StepExecutor {
             }
         }
         return expr;
-    }
-
-    /**
-     * Resolve a configured {@code headers}/{@code cookies} Map for the current
-     * request. The stored map is a live reference (see {@link #evalConfigReferenceExpression}),
-     * so embedded {@code #(...)} expressions are resolved onto a fresh copy each
-     * request: later mutations to the source object are reflected, and the config
-     * map is never polluted by per-request header/cookie additions.
-     */
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> resolveConfigMap(Map<?, ?> configMap) {
-        return (Map<String, Object>) processEmbeddedExpressions(configMap, true);
     }
 
     /**

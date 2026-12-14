@@ -506,7 +506,7 @@ differently under load than in tests.
 |---|---|
 | `configure ssl` with pooled connections | A pooled client **silently ignores** a scenario's `configure ssl`, because neither `HttpClientFactory.create()` nor `sharedConnectionManager()` receives the config. Widening that seam is the prerequisite for pooling by default. NTLM can never be pooled: it authenticates the connection |
 | Explicit pairing for Gatling runs | `compare` pairs them by timestamp, so two unlabelled matrices can silently merge into one plausible table. Record label, pair and arm in `run-meta.txt`, as `js-*` runs do with `--run-tag` |
-| Copy-on-first-change in `processEmbeddedExpressions` | Rebuilds every container even when nothing contains `#(...)`. Watch for: `processInlineEmbedded` must return the original string when nothing changed, the XML branch mutates in place, and `resolveConfigMap` promises a defensive copy |
+| Copy-on-first-change in `processEmbeddedExpressions` | Rebuilds every container even when nothing contains `#(...)`. Watch for: `processInlineEmbedded` must return the original string when nothing changed, the XML branch mutates in place, and `resolveLive` promises a defensive copy |
 | Per-iteration residue | `action elapsed − Σ PerfEvent` would measure Karate's overhead directly. For reporting, never for gating; see [GATLING.md §14.12](./GATLING.md) |
 | Mock throughput table | Raw Java handler against JS handler against feature mock |
 | Mine [#845](https://github.com/karatelabs/karate/issues/845) | A 0.9.x thread on Gatling overhead: which costs still exist in v2, and which ideas were dead ends |

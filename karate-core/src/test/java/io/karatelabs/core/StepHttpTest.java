@@ -26,6 +26,12 @@ package io.karatelabs.core;
 import io.karatelabs.common.Json;
 import io.karatelabs.http.HttpResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static io.karatelabs.core.InMemoryHttpClient.*;
 import static io.karatelabs.core.TestUtils.*;
@@ -1729,6 +1735,249 @@ class StepHttpTest {
             * match response.cookie !contains 'other'
             """);
         assertPassed(sr);
+    }
+
+    // ========== request body is a live reference (v1 parity) ==========
+
+    private static InMemoryHttpClient echoBody() {
+        return new InMemoryHttpClient(req -> json(req.getBodyString()));
+    }
+
+    @Test
+    void testRequestVariableReflectsLaterSet() {
+        // v1: `request foo` holds foo itself, so a `set` between `request` and `method`
+        // reaches the wire - the pattern of declaring the body once in a Background
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def form = { x: 'old foo', y: 'old bar' }
+            * request form
+            * set form.x = 'new foo'
+            * form.y = 'new bar'
+            * method post
+            * match response == { x: 'new foo', y: 'new bar' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableListReflectsLaterMutation() {
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def items = [1, 2]
+            * request items
+            * items.push(3)
+            * method post
+            * match response == [1, 2, 3]
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableEmbeddedResolvedAtMethodWithoutMutatingSource() {
+        // an embedded expression carried by the live body is resolved when the request is
+        // sent, onto a copy: the variable keeps its placeholder for the next request
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def form = { a: 1 }
+            * form.b = '#(who)'
+            * def who = 'first'
+            * request form
+            * def who = 'second'
+            * method post
+            * match response == { a: 1, b: 'second' }
+            * assert form.b == '#(who)'
+            * request form
+            * method post
+            * match response == { a: 1, b: 'second' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestInlineLiteralResolvedAtRequestStep() {
+        // an inline literal has no source object to keep live: it is resolved at the
+        // `request` step, as before
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def who = 'first'
+            * request { b: '#(who)' }
+            * def who = 'second'
+            * method post
+            * match response == { b: 'first' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestParenWrappedLiteralResolvedAtRequestStep() {
+        // JSON in round brackets is still a literal the step wrote, with its own '##(chunk)' rule
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def who = 'first'
+            * request ({ b: '#(who)' })
+            * def who = 'second'
+            * method post
+            * match response == { b: 'first' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestInlineLiteralResolvedOnlyOnce() {
+        // a value that resolves to placeholder-shaped text is data: it is not evaluated again
+        // when the request is sent
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def who = 'Alice'
+            * def token = '#' + '(who)'
+            * request { value: '#(token)' }
+            * method post
+            * assert response.value == '#' + '(who)'
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestCallResultResolvedOnlyOnce() {
+        // a call result is resolved where it is evaluated, as before: not walked again when sent
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def who = 'Alice'
+            * def token = '#' + '(who)'
+            * def identity = function(x){ return x }
+            * request call identity { value: '#(token)' }
+            * method post
+            * assert response.value == '#' + '(who)'
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableResolvedWhenSentByKarateHttp() {
+        // a live body is resolved by whichever path builds the request, karate.http() included
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def who = 'Alice'
+            * def form = { a: 1 }
+            * form.name = '#(who)'
+            * request form
+            * set form.a = 2
+            * def res = karate.http().post()
+            * match res.body == { a: 2, name: 'Alice' }
+            * assert form.name == '#' + '(who)'
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableReplacedBodyNotResolvedLater() {
+        // a body set later replaces the live one, and with it the pending resolution
+        ScenarioRuntime sr = run(echoBody(), """
+            * url 'http://test'
+            * def form = { a: 1 }
+            * request form
+            * request { b: 2 }
+            * set form.a = 3
+            * method post
+            * match response == { b: 2 }
+            * request form
+            * method post
+            * match response == { a: 3 }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableRetrySendsOneResolvedBody() {
+        // every retry attempt sends the body resolved once: a placeholder is not re-evaluated
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add(req.getBodyString());
+            return seen.size() < 2 ? status(503) : json(req.getBodyString());
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * def form = { a: 1 }
+            * form.id = '#(karate.uuid())'
+            * request form
+            * retry until responseStatus == 200
+            * method post
+            * match response.id == '#uuid'
+            """);
+        assertPassed(sr);
+        assertEquals(2, seen.size());
+        assertEquals(seen.get(0), seen.get(1));
+    }
+
+    @Test
+    void testConfigureHeadersVariableNamedGet() {
+        // configure headers takes any JS expression: get['x'] is property access, not the get[N] form
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> json("{ \"h\": \"" + req.getHeader("X-Test") + "\" }"));
+        ScenarioRuntime sr = run(client, """
+            * def get = { selected: { 'X-Test': 'yes' } }
+            * configure headers = get['selected']
+            * url 'http://test'
+            * method get
+            * match response.h == 'yes'
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableHeadersFunctionSeesResolvedBody() {
+        // a configured headers function builds the request: it must see the live body as sent
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> json(req.getHeader("X-Body")));
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * def form = { a: 1 }
+            * form.b = '#(who)'
+            * def who = 'resolved'
+            * configure headers = function(req){ return { 'X-Body': req.bodyString } }
+            * request form
+            * set form.a = 2
+            * method post
+            * match response == { a: 2, b: 'resolved' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testRequestVariableReflectsLaterSetFromBackground(@TempDir Path dir) throws Exception {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient.Factory factory = new InMemoryHttpClient.Factory(req -> {
+            seen.add(req.getBodyString());
+            return json(req.getBodyString());
+        });
+        Path feature = dir.resolve("request-live.feature");
+        Files.writeString(feature, """
+            Feature: request declared in Background, body changed per scenario
+
+            Background:
+            * url 'http://test'
+            * def requestForm = { x: 'old foo', y: 'old bar' }
+            * request requestForm
+
+            Scenario: flow 1
+            * set requestForm.x = 'new foo'
+            * method post
+            * match response == { x: 'new foo', y: 'old bar' }
+
+            Scenario: flow 2
+            * set requestForm.y = 'new bar'
+            * method post
+            * match response == { x: 'old foo', y: 'new bar' }
+            """);
+        SuiteResult result = Runner.builder()
+                .path(feature.toString())
+                .workingDir(dir)
+                .httpClientFactory(factory)
+                .outputConsoleSummary(false)
+                .outputHtmlReport(false)
+                .backupOutputDir(false)
+                .parallel(1);
+        assertTrue(result.isPassed(), "suite should pass: " + seen);
+        assertEquals(2, seen.size());
     }
 
 }
