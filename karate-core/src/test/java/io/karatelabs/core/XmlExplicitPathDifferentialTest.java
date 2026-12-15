@@ -562,7 +562,11 @@ class XmlExplicitPathDifferentialTest {
             ScenarioRuntime runtime = fixture(fixture.getKey());
             for (Map.Entry<String, String> e : fixture.getValue().entrySet()) {
                 count++;
-                String is = escape(outcome(runtime, e.getKey()));
+                String outcome = outcome(runtime, e.getKey());
+                if (e.getKey().startsWith("karate.pretty")) {
+                    outcome = outcome.replace(System.lineSeparator(), "\n"); // the JDK indents with the platform's line ending
+                }
+                String is = escape(outcome);
                 if (!is.equals(e.getValue())) {
                     String change = meant(runtime, e.getKey(), e.getValue(), is);
                     if (change == null) {

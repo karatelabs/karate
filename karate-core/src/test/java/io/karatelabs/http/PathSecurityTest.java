@@ -1,5 +1,6 @@
 package io.karatelabs.http;
 
+import io.karatelabs.common.OsUtils;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -116,7 +117,8 @@ class PathSecurityTest {
         assertEquals("", PathSecurity.toResourcePath("/"));
         assertEquals("etc/hosts", PathSecurity.toResourcePath("///etc/hosts"));
         assertEquals("pub/a/b.css", PathSecurity.toResourcePath("/pub/./a//b.css"));
-        assertEquals("items/urn:x", PathSecurity.toResourcePath("/items/urn:x"));
+        // no Windows file name holds a ':' (there it opens a drive or an alternate data stream)
+        assertEquals(OsUtils.isWindows() ? null : "items/urn:x", PathSecurity.toResourcePath("/items/urn:x"));
     }
 
     @Test
