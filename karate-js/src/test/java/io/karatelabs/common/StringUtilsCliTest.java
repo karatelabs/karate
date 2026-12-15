@@ -251,9 +251,8 @@ class StringUtilsCliTest {
     @Test
     void testShellEscapeDetectsOS() {
         String result = StringUtils.shellEscape("test");
-        // Should wrap in quotes (either single or double depending on OS)
-        assertTrue(result.startsWith("'") || result.startsWith("\""));
-        assertTrue(result.endsWith("'") || result.endsWith("\""));
+        // single quotes on Unix, double quotes escaped for cmd.exe on Windows
+        assertEquals(OsUtils.isWindows() ? "^\"test^\"" : "'test'", result);
     }
 
     @Test
@@ -262,7 +261,7 @@ class StringUtilsCliTest {
 
         // Verify it's properly escaped for the OS
         if (OsUtils.isWindows()) {
-            assertTrue(result.startsWith("\"") && result.endsWith("\""));
+            assertEquals("^\"It's a test^\"", result);
         } else {
             assertTrue(result.startsWith("'"));
             assertTrue(result.contains("'\\''") || result.contains("'\\'"));
@@ -338,7 +337,9 @@ class StringUtilsCliTest {
         String escaped = StringUtils.shellEscape(url);
 
         // Should wrap in quotes to protect special chars
-        assertTrue(escaped.startsWith("'") || escaped.startsWith("\""));
+        assertEquals(OsUtils.isWindows()
+                ? "^\"https://example.com/search?q=test^&category=books^\""
+                : "'https://example.com/search?q=test&category=books'", escaped);
     }
 
     @Test
