@@ -247,4 +247,20 @@ class KarateOptionsHandlerTest {
                 .parallel(1);
         assertTrue(result.isPassed(), "scenario should see karate.env == 'qa'");
     }
+
+    @Test
+    void testReplacedPathsTakeTheirWorkingDirWithThem() {
+        Path dir = Path.of("some-dir").toAbsolutePath();
+        Runner.Builder chosenForItsPaths = Runner.builder().path("a").workingDirForPaths(dir);
+        assertEquals(dir, chosenForItsPaths.getWorkingDir());
+        KarateOptionsHandler.parseAndApplyOptions(chosenForItsPaths, "-t @smoke", 1);
+        assertEquals(dir, chosenForItsPaths.getWorkingDir());
+        KarateOptionsHandler.parseAndApplyOptions(chosenForItsPaths, "b", 1);
+        assertNull(chosenForItsPaths.getWorkingDir());
+
+        Runner.Builder asked = Runner.builder().path("a").workingDirForPaths(dir).workingDir(dir);
+        KarateOptionsHandler.parseAndApplyOptions(asked, "b", 1);
+        assertEquals(dir, asked.getWorkingDir());
+    }
+
 }

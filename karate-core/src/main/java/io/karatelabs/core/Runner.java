@@ -287,6 +287,7 @@ public final class Runner {
         // null until explicitly set — "was a working dir chosen?" is what decides whether a
         // boot.classpath declaration may re-anchor it (Suite ctor). Default applied there.
         private Path workingDir;
+        private boolean workingDirForPaths;
         private boolean skipBootFile;
         private boolean dryRun;
         private boolean outputHtmlReport = true;
@@ -577,6 +578,7 @@ public final class Runner {
         public Builder workingDir(String dir) {
             if (dir != null) {
                 this.workingDir = Path.of(dir).toAbsolutePath().normalize();
+                this.workingDirForPaths = false;
             }
             return this;
         }
@@ -588,7 +590,18 @@ public final class Runner {
         public Builder workingDir(Path dir) {
             if (dir != null) {
                 this.workingDir = dir.toAbsolutePath().normalize();
+                this.workingDirForPaths = false;
             }
+            return this;
+        }
+
+        /**
+         * A working directory nobody asked for: the caller chose it because this Builder's paths are
+         * there. It is dropped when {@code karate.options} replaces those paths.
+         */
+        public Builder workingDirForPaths(Path dir) {
+            workingDir(dir);
+            workingDirForPaths = dir != null;
             return this;
         }
 
@@ -1092,6 +1105,10 @@ public final class Runner {
         void setLogLevel(LogLevel level) { if (level != null) this.logLevel = level; }
 
         void clearPaths() {
+            if (workingDirForPaths) {
+                workingDir = null;
+                workingDirForPaths = false;
+            }
             paths.clear();
             features.clear();
             lineFilters.clear();

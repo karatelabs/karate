@@ -306,6 +306,8 @@ The project file name is `karate-pom.json` (inspired by Maven's POM concept). Wh
 
 A relative feature path is looked up in the process current directory first, then in `workingDir`. A path found in neither fails the run.
 
+With `-p other/karate-pom.json` and no `workingDir`, if the pom's relative paths are not in the current directory but are beside the pom, the pom's directory becomes the `workingDir`, as with `-w other`.
+
 This means if you set `workingDir: "src/test/java"` and `output.dir: "target/karate-reports"`, reports go to `./target/karate-reports` (not `./src/test/java/target/karate-reports`).
 
 **Feature paths vs file references.** A path you *invoke* — a positional feature path, `workingDir`, `configDir` — keeps ordinary operating-system meaning: a leading `/` is the filesystem root. A path a test *points at* — `read('/data/x.json')`, `karate.callSingle('/mock/start.js')` — is a **reference**, and there a leading `/` means the **project root**, never a host path; spell a genuine host path `file:/abs/path`. The project root is the directory `karate-config.js` was found in (for a Java build, the classpath root); a `classpath:` reference asks the classloader first and then falls back under that root, and a project can declare a different resource dir with one line in `karate-boot.js`:
@@ -694,7 +696,7 @@ Currently `karate-pom.json` is read-only (JSON → config). Implement bidirectio
 |------|---------|
 | `0` | Success (all tests passed) |
 | `1` | Test failures |
-| `2` | Configuration error |
+| `2` | Configuration error, including a `--pom` file that is missing or cannot be read |
 | `3` | Runtime error, including a test path that does not exist |
 
 A run in which no scenario was selected (for example, a tag that matches nothing) exits with `0`, and the summary says

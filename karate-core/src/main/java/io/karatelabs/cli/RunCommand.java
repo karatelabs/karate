@@ -34,6 +34,7 @@ import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -212,6 +213,10 @@ public class RunCommand implements Callable<Integer> {
         // Load pom file (unless --no-pom)
         if (!noPom) {
             loadPom();
+            if (pomFile != null && pom == null) {
+                // named on the command line: running without it would run something else, or nothing
+                return 2;
+            }
         }
 
         // Resolve effective values (CLI overrides pom)
@@ -287,6 +292,8 @@ public class RunCommand implements Callable<Integer> {
         String effectiveWorkingDir = resolveWorkingDir();
         if (effectiveWorkingDir != null) {
             builder.workingDir(effectiveWorkingDir);
+        } else {
+            builder.workingDirForPaths(pomDirIfItHoldsThePomPaths());
         }
 
         builder.backupOutputDir(resolveBackup());
@@ -352,6 +359,8 @@ public class RunCommand implements Callable<Integer> {
             } catch (Exception e) {
                 Console.println(Console.warn("Failed to load pom: " + e.getMessage()));
             }
+        } else if (pomFile != null) {
+            Console.println(Console.fail("Error: cannot find project file: " + pomPath));
         }
     }
 
@@ -391,6 +400,40 @@ public class RunCommand implements Callable<Integer> {
             return pom.getWorkingDir();
         }
         return null;
+    }
+
+    /**
+     * The dir of the {@code --pom} file, when the relative paths in it exist there and none exists in
+     * the process directory: {@code -p other/karate-pom.json} then runs as {@code -w other} does, with
+     * that project's karate-config.js. Null in every other case, so a pom kept in a sub-folder
+     * ({@code -p ci/pom.json}) with paths relative to the process directory keeps its config there.
+     */
+    private Path pomDirIfItHoldsThePomPaths() {
+        if (pomFile == null || pom == null || resolvePaths() != pom.getPaths()) {
+            return null;
+        }
+        Path pomDir;
+        try {
+            // as the file system sees it: normalize() would take link/.. for the folder the link is in
+            pomDir = Path.of(pomFile).toAbsolutePath().getParent().toRealPath();
+        } catch (IOException e) {
+            return null;
+        }
+        boolean found = false;
+        for (String path : pom.getPaths()) {
+            if (path.isEmpty() || path.startsWith("classpath:")) {
+                continue;
+            }
+            File file = new File(path.replaceFirst("(\\.feature)(:\\d+)+$", "$1"));
+            if (file.isAbsolute()) {
+                continue;
+            }
+            if (file.exists()) {
+                return null;
+            }
+            found = found || new File(pomDir.toFile(), file.getPath()).exists();
+        }
+        return found ? pomDir : null;
     }
 
     private int resolveThreads() {
