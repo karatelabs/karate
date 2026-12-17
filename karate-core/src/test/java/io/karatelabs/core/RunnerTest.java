@@ -24,6 +24,8 @@
 package io.karatelabs.core;
 
 import io.karatelabs.common.Resource;
+import io.karatelabs.common.ResourceNotFoundException;
+import io.karatelabs.ext.noop.NoopExt;
 import io.karatelabs.gherkin.Feature;
 import io.karatelabs.output.Console;
 import io.karatelabs.test.LogSilencer;
@@ -31,9 +33,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -398,6 +407,164 @@ class RunnerTest {
         List<String> names = result.getFeatureResults().get(0).getScenarioResults().stream()
                 .map(sr -> sr.getScenario().getName()).toList();
         assertEquals(List.of("First scenario", "Third scenario"), names);
+    }
+
+    private Runner.Builder quiet(String... paths) {
+        return Runner.path(paths)
+                .workingDir(tempDir)
+                .outputDir(tempDir.resolve("reports"))
+                .outputConsoleSummary(false);
+    }
+
+    private Path writePassing(String name) throws Exception {
+        return Files.writeString(tempDir.resolve(name), "Feature: f\n\nScenario: s\n* def a = 1\n");
+    }
+
+    @Test
+    void testPathThatDoesNotExistFailsTheRunNamingThePath() throws Exception {
+        // a misspelled path must not pass as a run of nothing, nor drop out of a run that has other paths
+        String real = writePassing("real.feature").toString();
+        for (String missing : List.of(
+                tempDir.resolve("nope.feature").toString(),
+                tempDir.resolve("nope.feature").toString() + ":3",
+                tempDir.resolve("nopedir").toString(),
+                "classpath:no/such/dir",
+                "classpath:no/such/nope.feature")) {
+            for (Runner.Builder builder : List.of(quiet(missing), quiet(real, missing))) {
+                ResourceNotFoundException e = assertThrows(ResourceNotFoundException.class,
+                        () -> builder.parallel(1), missing);
+                assertTrue(e.getMessage().contains(missing.replace(":3", "")), e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void testFailedPathResolutionIsNotRememberedAsAPartialList() throws Exception {
+        Runner.Builder builder = quiet(writePassing("real.feature").toString(),
+                tempDir.resolve("nope.feature").toString());
+        assertThrows(ResourceNotFoundException.class, builder::getResolvedFeatures);
+        assertThrows(ResourceNotFoundException.class, builder::getResolvedFeatures);
+    }
+
+    @Test
+    void testPathThatExistsWithNoFeaturesIsNotAnError() throws Exception {
+        Path empty = Files.createDirectories(tempDir.resolve("empty"));
+        // a shell glob (karate run tests/*) names files that are not features
+        Path other = Files.writeString(tempDir.resolve("data.json"), "{}");
+        SuiteResult result = quiet(empty.toString(), other.toString(), writePassing("real.feature").toString())
+                .parallel(1);
+        assertEquals(1, result.getScenarioCount());
+        assertTrue(result.isPassed());
+    }
+
+    @Test
+    void testSummaryOfARunWithNoScenariosDoesNotSayAllPassed() throws Exception {
+        String real = writePassing("real.feature").toString();
+        for (Runner.Builder builder : List.of(quiet(real).tags("@typo"), quiet(real + ":99"))) {
+            SuiteResult result = builder.parallel(1);
+            String output = summaryOf(result);
+            assertEquals(0, result.getScenarioCount());
+            assertFalse(result.isFailed());
+            assertFalse(output.contains("all passed"), output);
+            assertTrue(output.contains("no scenarios were run"), output);
+        }
+        String output = summaryOf(quiet(real).parallel(1));
+        assertTrue(output.contains("all passed"), output);
+        assertFalse(output.contains("no scenarios were run"), output);
+    }
+
+    @Test
+    void testRelativePathFallsBackToTheWorkingDir() throws Exception {
+        // karate run -w <dir> checks: not in the process directory, so looked up in the working dir
+        Files.createDirectories(tempDir.resolve("wd-checks"));
+        writePassing("wd-checks/one.feature");
+        for (String path : List.of("wd-checks", "wd-checks/one.feature", "wd-checks/one.feature:3")) {
+            assertEquals(1, quiet(path).parallel(1).getScenarioCount(), path);
+        }
+        assertThrows(ResourceNotFoundException.class, () -> quiet("wd-checks/nope.feature").parallel(1));
+    }
+
+    @Test
+    void testEmptyPathDoesNotSelectTheWholeWorkingDir() throws Exception {
+        writePassing("real.feature");
+        assertThrows(ResourceNotFoundException.class, () -> quiet("").parallel(1));
+        assertEquals(1, quiet(tempDir.toString()).parallel(1).getScenarioCount());
+    }
+
+    @Test
+    void testWorkingDirPathKeepsItsLineSelectorAndItsOverlay() {
+        // never saved to disk: the overlay is the only source, and only the scenario on line 5 runs
+        String text = "Feature: f\n\nScenario: one\n* def a = 1\nScenario: two\n* def a = 1\n";
+        SuiteResult result = quiet("draft.feature:5")
+                .overlay(tempDir.resolve("draft.feature"), text.getBytes(StandardCharsets.UTF_8))
+                .parallel(1);
+        assertEquals(List.of("two"), result.getFeatureResults().get(0).getScenarioResults().stream()
+                .map(sr -> sr.getScenario().getName()).toList());
+    }
+
+    @Test
+    void testEmptyClasspathDirectoryIsFoundHoweverItsSlashesAreWritten() throws Exception {
+        Path jar = tempDir.resolve("res.jar");
+        try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new JarEntry("jar-checks/"));
+            out.closeEntry();
+        }
+        ClassLoader before = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, before)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            for (String path : List.of("classpath:jar-checks", "classpath:/jar-checks", "classpath://jar-checks")) {
+                assertEquals(0, quiet(path).parallel(1).getScenarioCount(), path);
+            }
+        } finally {
+            Thread.currentThread().setContextClassLoader(before);
+        }
+    }
+
+    @Test
+    void testClasspathDirectoryFallsBackToTheProjectRoot() throws Exception {
+        // as a single classpath: feature already does, when the classloader has no such resource
+        Files.createDirectories(tempDir.resolve("cp-checks/empty"));
+        writePassing("cp-checks/one.feature");
+        Files.writeString(tempDir.resolve("cp-checks/data.json"), "{}");
+        assertEquals(1, quiet("classpath:cp-checks").configDir(tempDir.toString()).parallel(1).getScenarioCount());
+        assertEquals(1, quiet("classpath:cp-checks//one.feature", "classpath:cp-checks//empty", "classpath:cp-checks/data.json")
+                .configDir(tempDir.toString()).parallel(1).getScenarioCount());
+    }
+
+    @Test
+    void testMissingPathShutsDownBootedExts() throws Exception {
+        Files.writeString(tempDir.resolve("karate-boot.js"), "boot.ext('noop')");
+        int booted = NoopExt.bootCount.get();
+        int shutdown = NoopExt.shutdownCount.get();
+        assertThrows(ResourceNotFoundException.class,
+                () -> quiet(tempDir.resolve("nope.feature").toString()).configDir(tempDir.toString()).parallel(1));
+        assertEquals(booted + 1, NoopExt.bootCount.get());
+        assertEquals(shutdown + 1, NoopExt.shutdownCount.get());
+    }
+
+    @Test
+    void testFeatureSummaryWithNoScenariosDoesNotSayPassed() throws Exception {
+        String real = writePassing("real.feature").toString();
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Console.setOutput(new PrintStream(captured, true, "UTF-8"));
+        try {
+            quiet(real + ":99").outputConsoleSummary(true).parallel(1);
+        } finally {
+            Console.setOutput(System.out);
+        }
+        String output = captured.toString("UTF-8");
+        assertFalse(output.contains("| passed |"), output);
+    }
+
+    private static String summaryOf(SuiteResult result) throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Console.setOutput(new PrintStream(captured, true, "UTF-8"));
+        try {
+            result.printSummary("test", 1);
+        } finally {
+            Console.setOutput(System.out);
+        }
+        return captured.toString("UTF-8");
     }
 
     @Test

@@ -386,8 +386,17 @@ public class Suite {
         // Features LAST, anchored on THE root (not the working dir) and carrying the classpath root —
         // this is what makes read('/x') inside a feature and cov.openapi='/x' in karate-boot.js the SAME
         // file in a Maven bolt-on, where the root is the classpath root and the working dir is the module
-        // dir. Relative CLI paths still resolve CWD-relative (launch semantics) inside resolveFeatures.
-        this.features = List.copyOf(builder.resolveFeaturesAt(this.root, this.classpathRoot));
+        // dir. Relative CLI paths still resolve CWD-relative first (launch semantics), then
+        // against the working dir, inside resolveFeatures.
+        List<Feature> resolved;
+        try {
+            resolved = builder.resolveFeaturesAt(this.root, this.classpathRoot);
+        } catch (RuntimeException e) {
+            // no Suite means no run() and so no teardown: what karate-boot.js started is stopped here
+            shutdownExts();
+            throw e;
+        }
+        this.features = List.copyOf(resolved);
         // read AFTER resolution: "file.feature:LINE" filters are keyed by the resolved resource URI,
         // so the Builder only knows them once the features have been read
         this.lineFilters = builder.getLineFilters() != null
@@ -756,6 +765,15 @@ public class Suite {
             driverProvider.shutdown();
         }
 
+        shutdownExts();
+
+        // Notify listeners
+        for (ResultListener listener : resultListeners) {
+            listener.onSuiteEnd(result);
+        }
+    }
+
+    private void shutdownExts() {
         // Ext onShutdown — best-effort; exceptions are logged + dropped per K43.
         if (bootBinding != null) {
             for (Ext ext : bootBinding.getExts()) {
@@ -767,11 +785,6 @@ public class Suite {
                 }
                 removeJsonlListener(ext);
             }
-        }
-
-        // Notify listeners
-        for (ResultListener listener : resultListeners) {
-            listener.onSuiteEnd(result);
         }
     }
 

@@ -25,6 +25,7 @@ package io.karatelabs.core;
 
 import io.karatelabs.common.FileUtils;
 import io.karatelabs.common.Resource;
+import io.karatelabs.common.ResourceNotFoundException;
 import io.karatelabs.gherkin.Feature;
 import io.karatelabs.output.LogLevel;
 import io.karatelabs.output.ResultListener;
@@ -974,16 +975,19 @@ public final class Runner {
          *
          * @param root          THE root features anchor on (see {@code Suite.getRoot()})
          * @param classpathRoot the {@code classpath:}-miss fallback dir (null = root)
+         * @throws ResourceNotFoundException when a path does not exist
          */
         List<Feature> resolveFeaturesAt(Path root, Path classpathRoot) {
             if (resolvedFeatures == null) {
-                resolvedFeatures = new ArrayList<>();
+                // assigned when complete: a path that throws must not leave a partial list memoized
+                List<Feature> resolved = new ArrayList<>();
                 for (Feature feature : features) {
-                    resolvedFeatures.add(reRoot(feature, root, classpathRoot));
+                    resolved.add(reRoot(feature, root, classpathRoot));
                 }
                 for (String path : paths) {
-                    resolveFeatures(path, resolvedFeatures, root, classpathRoot);
+                    resolveFeatures(path, resolved, root, classpathRoot);
                 }
+                resolvedFeatures = resolved;
             }
             return Collections.unmodifiableList(resolvedFeatures);
         }
@@ -1271,7 +1275,19 @@ public final class Runner {
                 }
             }
 
+            if (actualPath.isEmpty()) {
+                // new File(dir, "") is the dir itself: a blank entry must not select the whole project
+                throw new ResourceNotFoundException("(empty path)");
+            }
             File file = new File(actualPath);
+            if (workingDir != null && !file.isAbsolute() && !file.exists() && !isOverlay(file)
+                    && !actualPath.startsWith("classpath:")) {
+                // relative to the process directory first, then to the working dir (karate run -w <dir> checks)
+                File inWorkingDir = new File(workingDir.toFile(), actualPath);
+                if (inWorkingDir.exists() || isOverlay(inWorkingDir)) {
+                    file = inWorkingDir;
+                }
+            }
 
             if (file.isDirectory()) {
                 resolveDirectory(file, target, root, classpathRoot);
@@ -1294,6 +1310,15 @@ public final class Runner {
                 } else {
                     // Directory - scan for .feature files
                     List<Resource> resources = Resource.scanClasspath(classpathPath, "feature", null, root);
+                    if (resources.isEmpty() && !existsOnClasspath(classpathPath)) {
+                        // the same fallback a single classpath: feature has
+                        File fallback = new File((classpathRoot != null ? classpathRoot : root).toFile(), classpathPath);
+                        if (fallback.isDirectory()) {
+                            resolveDirectory(fallback, target, root, classpathRoot);
+                        } else if (!fallback.exists()) {
+                            throw new ResourceNotFoundException(actualPath);
+                        }
+                    }
                     for (Resource resource : resources) {
                         // a jar-scanned hit is in-memory (no Path) — take it as-is
                         Feature feature = Feature.read(resource.getPath() == null
@@ -1301,7 +1326,24 @@ public final class Runner {
                         target.add(feature);
                     }
                 }
+            } else if (!file.exists()) {
+                // a misspelled path must not drop out of the run unnoticed. A file that exists and is
+                // not a feature is passed over: a shell glob (karate run tests/*) names those too.
+                throw new ResourceNotFoundException(actualPath);
             }
+        }
+
+        private static boolean existsOnClasspath(String classpathPath) {
+            String path = Resource.stripLeadingSlashes(Resource.normalizePath(classpathPath));
+            ClassLoader context = Thread.currentThread().getContextClassLoader();
+            // a directory entry inside a jar is only found with its trailing slash
+            for (String name : List.of(path, path + "/")) {
+                if ((context != null && context.getResource(name) != null)
+                        || ClassLoader.getSystemResource(name) != null) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /**

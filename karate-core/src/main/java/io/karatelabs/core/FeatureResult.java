@@ -485,7 +485,8 @@ public class FeatureResult {
 
         String status = failed > 0
                 ? Console.red(failed + " failed")
-                : dryRun ? Console.yellow("parsed, not run") : Console.green("passed");
+                : dryRun ? Console.yellow("parsed, not run")
+                : total == 0 ? Console.yellow("no scenarios were run") : Console.green("passed");
 
         String featureLine = failed > 0
                 ? Console.red(path)

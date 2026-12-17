@@ -25,6 +25,7 @@ package io.karatelabs.core;
 
 import io.karatelabs.common.Json;
 import io.karatelabs.common.Resource;
+import io.karatelabs.common.ResourceNotFoundException;
 import io.karatelabs.gherkin.Feature;
 import io.karatelabs.output.Console;
 import org.junit.jupiter.api.BeforeEach;
@@ -158,29 +159,22 @@ class OverlayRunTest {
 
     // Windows refuses a "classpath:..." string as a filesystem path (the ':' is illegal there), so
     // the overlay lookup must not turn every path into a Path. A NUL is illegal on every OS, which
-    // lets this run the same check here.
+    // lets this run the same check here: the path is reported as missing, not as an InvalidPathException.
     @Test
-    void aPathTheFileSystemCannotParseIsNotAnOverlayLookup() throws Exception {
+    void aPathTheFileSystemCannotParseIsNotAnOverlayLookup() {
         String unparseable = "classpath:checks\u0000missing";
-        SuiteResult plain = Runner.path(featureFile.toString(), unparseable)
-                .workingDir(tempDir)
-                .configDir(tempDir.toString())
-                .outputDir(tempDir.resolve("reports"))
-                .outputHtmlReport(false)
-                .outputConsoleSummary(false)
-                .parallel(1);
-        assertEquals("from disk", scenarioName(top(plain)));
-
         Path created = featureFile.resolveSibling("created.feature");
-        SuiteResult withOverlay = Runner.path(created.toString(), unparseable)
-                .workingDir(tempDir)
-                .configDir(tempDir.toString())
-                .outputDir(tempDir.resolve("reports2"))
-                .outputHtmlReport(false)
-                .outputConsoleSummary(false)
-                .overlay(created, OVERLAY.getBytes(StandardCharsets.UTF_8))
-                .parallel(1);
-        assertEquals("from overlay", scenarioName(top(withOverlay)));
+        Runner.Builder plain = Runner.path(featureFile.toString(), unparseable);
+        Runner.Builder withOverlay = Runner.path(created.toString(), unparseable)
+                .overlay(created, OVERLAY.getBytes(StandardCharsets.UTF_8));
+        for (Runner.Builder builder : List.of(plain, withOverlay)) {
+            builder.workingDir(tempDir)
+                    .configDir(tempDir.toString())
+                    .outputDir(tempDir.resolve("reports"))
+                    .outputHtmlReport(false)
+                    .outputConsoleSummary(false);
+            assertThrows(ResourceNotFoundException.class, () -> builder.parallel(1));
+        }
     }
 
     @Test

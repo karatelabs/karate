@@ -330,7 +330,9 @@ public class SuiteResult {
         // would report a green for a suite that never touched the system under test
         String featureStatus = featureFailed > 0
                 ? Console.fail(featureFailed + " failed")
-                : dryRun ? Console.warn("parsed only") : Console.pass("all passed");
+                : dryRun ? Console.warn("parsed only")
+                : cancelled ? Console.warn("CANCELLED")
+                : getScenarioCount() == 0 ? Console.warn("no scenarios were run") : Console.pass("all passed");
 
         Console.println(String.format("features: %4d | passed: %4d | %s",
                 featureTotal, featurePassed, featureStatus));
@@ -345,6 +347,7 @@ public class SuiteResult {
                 ? Console.fail(scenarioFailed + " failed")
                 : dryRun ? Console.warn("DRY RUN — nothing was executed")
                 : cancelled ? Console.warn("CANCELLED" + (cancelReason == null ? "" : " — " + cancelReason))
+                : scenarioTotal == 0 ? Console.warn("no scenarios were run")
                 : Console.pass("all passed");
 
         if (scenarioCancelled > 0) {
