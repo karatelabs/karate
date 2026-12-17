@@ -327,8 +327,14 @@ public class FeatureResult {
         return scenarioResults.isEmpty();
     }
 
+    /**
+     * The sum of the scenario times. Not endTime - startTime: in a parallel run every feature starts
+     * at once, so that includes the time its scenarios waited for a thread.
+     */
     public long getDurationMillis() {
-        return endTime - startTime;
+        synchronized (scenarioResults) {   // a listener may ask while scenarios are still being added
+            return scenarioResults.stream().mapToLong(ScenarioResult::getDurationMillis).sum();
+        }
     }
 
     public String getDisplayName() {

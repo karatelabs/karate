@@ -474,6 +474,32 @@ class RunnerTest {
     }
 
     @Test
+    void testParallelFeatureTimeLeavesOutTheWaitForAThread() throws Exception {
+        // every feature is submitted at once; most of them wait for one of the two threads
+        Path dir = Files.createDirectories(tempDir.resolve("timed"));
+        for (int i = 0; i < 6; i++) {
+            Files.writeString(dir.resolve("f" + i + ".feature"), """
+                    Feature: f
+                    Scenario: one
+                    * java.lang.Thread.sleep(150)
+                    Scenario: two
+                    * java.lang.Thread.sleep(150)
+                    """);
+        }
+        SuiteResult result = quiet(dir.toString()).parallel(2);
+        assertEquals(6, result.getFeatureCount());
+        for (FeatureResult fr : result.getFeatureResults()) {
+            long scenarios = fr.getScenarioResults().stream().mapToLong(ScenarioResult::getDurationMillis).sum();
+            assertEquals(2, fr.getPassedCount());
+            assertEquals(scenarios, fr.getDurationMillis());
+            assertEquals(scenarios, ((Number) fr.toJson().get("durationMillis")).longValue());
+        }
+        // two threads cannot be busy for longer than twice the elapsed time (10 ms: clock rounding)
+        assertTrue(result.getThreadTimeMillis() <= result.getDurationMillis() * 2 + 10,
+                result.getThreadTimeMillis() + " in " + result.getDurationMillis());
+    }
+
+    @Test
     void testRelativePathFallsBackToTheWorkingDir() throws Exception {
         // karate run -w <dir> checks: not in the process directory, so looked up in the working dir
         Files.createDirectories(tempDir.resolve("wd-checks"));
