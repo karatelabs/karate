@@ -234,4 +234,14 @@ class RunCommandTest {
         }
     }
 
+    @Test
+    void testUnreadablePomThatWasNotNamedIsAConfigurationErrorToo(@TempDir Path dir) throws Exception {
+        String feature = writeFeature(dir, "one.feature").toString();
+        String out = dir.resolve("out").toString();
+        Files.writeString(dir.resolve(RunCommand.DEFAULT_POM_FILE), "{ \"paths\": [");
+        assertEquals(2, new CommandLine(new RunCommand()).execute("-w", dir.toString()));
+        assertEquals(2, new CommandLine(new RunCommand()).execute("-w", dir.toString(), "-o", out, feature));
+        assertEquals(0, new CommandLine(new RunCommand()).execute("-w", dir.toString(), "-o", out, "--no-pom", feature));
+    }
+
 }

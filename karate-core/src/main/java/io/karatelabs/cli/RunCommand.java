@@ -212,24 +212,15 @@ public class RunCommand implements Callable<Integer> {
 
         // Load pom file (unless --no-pom)
         if (!noPom) {
-            loadPom();
-            if (pomFile != null && pom == null) {
-                // named on the command line: running without it would run something else, or nothing
+            if (!loadPom()) {
+                // running without its paths, tags and env would run something else, or nothing
                 return 2;
             }
         }
 
         // Resolve effective values (CLI overrides pom)
         List<String> effectivePaths = resolvePaths();
-        String effectiveOutputDir = resolveOutputDir();
-        String effectiveWorkingDir = resolveWorkingDir();
         int effectiveThreads = resolveThreads();
-        boolean effectiveClean = resolveClean();
-
-        // Clean output directory if requested
-        if (effectiveClean) {
-            cleanOutputDir(effectiveOutputDir, effectiveWorkingDir);
-        }
 
         // Check if paths are provided
         if (effectivePaths == null || effectivePaths.isEmpty()) {
@@ -242,7 +233,13 @@ public class RunCommand implements Callable<Integer> {
 
         // Build and run
         try {
-            SuiteResult result = toBuilder().parallel(effectiveThreads);
+            Runner.Builder builder = toBuilder();
+            if (resolveClean()) {
+                // once the suite is built: its output dir is final (karate.options can change it), and a
+                // run that cannot start leaves the last reports alone
+                builder.onSuite(suite -> cleanOutputDir(suite.outputDir, suite.getWorkingDir()));
+            }
+            SuiteResult result = builder.parallel(effectiveThreads);
             return result.isFailed() ? 1 : 0;
         } catch (Exception e) {
             Console.println(Console.fail("Error: " + e.getMessage()));
@@ -341,7 +338,11 @@ public class RunCommand implements Callable<Integer> {
         return builder;
     }
 
-    void loadPom() {
+    /**
+     * @return false when the pom cannot be read, or was named with --pom and does not exist. No pom at
+     * the default location is not a failure.
+     */
+    boolean loadPom() {
         String file = pomFile != null ? pomFile : DEFAULT_POM_FILE;
         Path pomPath;
 
@@ -357,11 +358,18 @@ public class RunCommand implements Callable<Integer> {
                 pom = KaratePom.load(pomPath);
                 Console.println(Console.info(pomPath.getFileName() + " loaded"));
             } catch (Exception e) {
-                Console.println(Console.warn("Failed to load pom: " + e.getMessage()));
+                String reason = e.getCause() != null ? " - " + e.getCause().getMessage() : "";
+                Console.println(Console.fail("Error: " + e.getMessage() + reason));
+                if (pomFile == null) {
+                    Console.println("Use --no-pom to run without it.");
+                }
+                return false;
             }
         } else if (pomFile != null) {
             Console.println(Console.fail("Error: cannot find project file: " + pomPath));
+            return false;
         }
+        return true;
     }
 
     private List<String> resolvePaths() {
@@ -554,36 +562,15 @@ public class RunCommand implements Callable<Integer> {
         return call();
     }
 
-    private void cleanOutputDir(String dir, String workDir) {
-        Path output;
-        if (workDir != null) {
-            output = Path.of(workDir).resolve(dir);
-        } else {
-            output = Path.of(dir);
-        }
-
-        if (Files.exists(output)) {
+    private static void cleanOutputDir(Path output, Path workingDir) {
+        if (Files.isDirectory(output)) {
             try {
-                deleteDirectory(output.toFile());
+                CleanCommand.deleteOutputDir(output, workingDir);
                 Console.println(Console.info("Cleaned: " + output));
             } catch (Exception e) {
                 Console.println(Console.warn("Failed to clean output directory: " + e.getMessage()));
             }
         }
-    }
-
-    private void deleteDirectory(File dir) {
-        File[] files = dir.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                if (file.isDirectory()) {
-                    deleteDirectory(file);
-                } else {
-                    file.delete();
-                }
-            }
-        }
-        dir.delete();
     }
 
     // ========== Getters for programmatic access ==========

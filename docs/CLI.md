@@ -176,7 +176,7 @@ karate run -n "Parameterized check" tests/outline.feature:9
 | `-g, --configdir <dir>` | Directory containing karate-config.js |
 | `-p, --pom <file>` | Path to project file (default: karate-pom.json) |
 | `--no-pom` | Ignore karate-pom.json even if present |
-| `-C, --clean` | Clean output directory before running |
+| `-C, --clean` | Delete the output directory before running. A run that cannot start (for example, a misspelled path) deletes nothing, and a directory that holds the project is refused |
 | `-D, --dryrun` | Skip step execution; @setup scenarios still run. See [Dry Run](#dry-run). |
 | `--no-color` | Disable colored output. Color is also environment-driven: a set `NO_COLOR` env var disables it (https://no-color.org/ — agents and CIs commonly export `NO_COLOR=1`), a non-`0` `FORCE_COLOR` forces it on, and otherwise `TERM`/`COLORTERM` are consulted. |
 | `--log-report <level>` | Threshold for what gets captured into reports (HTML/JSONL/Cucumber/JUnit). Default: `debug`. |
@@ -696,7 +696,7 @@ Currently `karate-pom.json` is read-only (JSON → config). Implement bidirectio
 |------|---------|
 | `0` | Success (all tests passed) |
 | `1` | Test failures |
-| `2` | Configuration error, including a `--pom` file that is missing or cannot be read |
+| `2` | Configuration error, including a project file that cannot be read, or a `--pom` file that is missing |
 | `3` | Runtime error, including a test path that does not exist |
 
 A run in which no scenario was selected (for example, a tag that matches nothing) exits with `0`, and the summary says

@@ -30,8 +30,13 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
 import java.util.concurrent.Callable;
 
 /**
@@ -89,23 +94,29 @@ public class CleanCommand implements Callable<Integer> {
     @Override
     public Integer call() {
         // Load pom (unless --no-pom)
-        if (!noPom) {
-            loadPom();
+        if (!noPom && !loadPom()) {
+            return 2;   // the pom says which directory is the output
         }
 
         String effectiveOutputDir = resolveOutputDir();
 
         // outputDir is NOT relative to workingDir (consistent with Suite behavior)
         // workingDir is only for resolving feature paths and config files
-        Path output = Path.of(effectiveOutputDir);
+        Path output = withoutTrailingDot(Path.of(effectiveOutputDir));
+        if (output.getFileName() == null || List.of("", ".", "..").contains(output.getFileName().toString())) {
+            Console.println(Console.fail("Failed to clean: " + effectiveOutputDir + " - it holds the project"));
+            return 1;
+        }
 
+        String workDir = resolveWorkingDir();
+        Path workingDir = Path.of(workDir == null ? "" : workDir);
         int cleanedCount = 0;
 
         // Clean main output directory
         String outputDirName = output.getFileName().toString();
-        if (Files.exists(output)) {
+        if (Files.isDirectory(output)) {
             try {
-                deleteDirectory(output.toFile());
+                deleteOutputDir(output, workingDir);
                 Console.println(Console.info("Cleaned: " + outputDirName));
                 cleanedCount++;
             } catch (Exception e) {
@@ -130,11 +141,11 @@ public class CleanCommand implements Callable<Integer> {
             if (backupDirs != null) {
                 for (File backupDir : backupDirs) {
                     try {
-                        deleteDirectory(backupDir);
+                        deleteOutputDir(backupDir.toPath(), workingDir);
                         Console.println(Console.info("Cleaned: " + backupDir.getName()));
                         cleanedCount++;
                     } catch (Exception e) {
-                        Console.println(Console.warn("Failed to clean: " + backupDir.getName()));
+                        Console.println(Console.warn("Failed to clean: " + backupDir.getName() + " - " + e.getMessage()));
                     }
                 }
             }
@@ -147,11 +158,11 @@ public class CleanCommand implements Callable<Integer> {
         Path tempDir = parent.resolve("karate-temp");
         if (Files.exists(tempDir) && Files.isDirectory(tempDir)) {
             try {
-                deleteDirectory(tempDir.toFile());
+                deleteOutputDir(tempDir, workingDir);
                 Console.println(Console.info("Cleaned: karate-temp"));
                 cleanedCount++;
             } catch (Exception e) {
-                Console.println(Console.warn("Failed to clean: karate-temp"));
+                Console.println(Console.warn("Failed to clean: karate-temp - " + e.getMessage()));
             }
         }
 
@@ -162,7 +173,7 @@ public class CleanCommand implements Callable<Integer> {
         return 0;
     }
 
-    private void loadPom() {
+    private boolean loadPom() {
         String file = pomFile != null ? pomFile : RunCommand.DEFAULT_POM_FILE;
         Path pomPath;
 
@@ -177,9 +188,17 @@ public class CleanCommand implements Callable<Integer> {
             try {
                 pom = KaratePom.load(pomPath);
             } catch (Exception e) {
-                // Ignore pom errors for clean command
+                Console.println(Console.fail("Error: " + e.getMessage()));
+                if (pomFile == null) {
+                    Console.println("Use --no-pom to clean without it.");
+                }
+                return false;
             }
+        } else if (pomFile != null) {
+            Console.println(Console.fail("Error: cannot find project file: " + pomPath));
+            return false;
         }
+        return true;
     }
 
     private String resolveWorkingDir() {
@@ -206,18 +225,86 @@ public class CleanCommand implements Callable<Integer> {
         return FileUtils.getBuildDir() + "/karate-reports";
     }
 
-    private void deleteDirectory(File dir) {
-        File[] files = dir.listFiles();
-        if (files != null) {
-            for (File file : files) {
-                if (file.isDirectory()) {
-                    deleteDirectory(file);
-                } else {
-                    file.delete();
+    // "link/." is the link, not what it points at. Not normalize(): that takes link/.. for the folder
+    // the link is in, and the reports are written to the parent of what it points at.
+    private static Path withoutTrailingDot(Path path) {
+        while (path.endsWith(".") && path.getParent() != null) {
+            path = path.getParent();
+        }
+        return path;
+    }
+
+    /**
+     * {@link #deleteDirectory} for a directory the user named, which can be any: a drive is refused, and
+     * so is one that holds the process directory or the working dir, which is the project, not its reports.
+     */
+    static void deleteOutputDir(Path output, Path workingDir) throws IOException {
+        Path dir = withoutTrailingDot(output.toAbsolutePath());
+        if (!Files.isSymbolicLink(dir)) {
+            Path real = dir.toRealPath();
+            if (real.getParent() == null) {
+                throw new IOException("it is a whole drive: " + dir);
+            }
+            for (Path project : new Path[]{Path.of(""), workingDir}) {
+                if (Files.exists(project.toAbsolutePath()) && project.toAbsolutePath().toRealPath().startsWith(real)) {
+                    throw new IOException("it holds the project: " + dir);
                 }
             }
         }
-        dir.delete();
+        deleteDirectory(dir);
+    }
+
+    /**
+     * Deletes a directory and what is in it. A link is deleted as a link: what it points at is outside
+     * the directory. Deletes all it can, then throws the first failure.
+     */
+    static void deleteDirectory(Path dir) throws IOException {
+        IOException[] failure = new IOException[1];
+        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+
+            @Override
+            public FileVisitResult preVisitDirectory(Path path, BasicFileAttributes attrs) {
+                if (attrs.isOther()) {   // a Windows junction: a link that reads as a directory
+                    delete(path);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) {
+                return delete(path);
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path path, IOException e) {
+                return failed(e);
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path path, IOException e) {
+                return e == null ? delete(path) : failed(e);
+            }
+
+            private FileVisitResult delete(Path path) {
+                try {
+                    Files.delete(path);
+                } catch (IOException e) {
+                    return failed(e);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            private FileVisitResult failed(IOException e) {
+                if (failure[0] == null) {
+                    failure[0] = e;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        if (failure[0] != null) {
+            throw failure[0];
+        }
     }
 
     public String getOutputDir() {
