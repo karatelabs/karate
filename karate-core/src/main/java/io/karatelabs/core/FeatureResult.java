@@ -489,10 +489,11 @@ public class FeatureResult {
         int total = getScenarioCount();
         double secs = getDurationMillis() / 1000.0;
 
+        String failedText = failed + " failed";
         String status = failed > 0
-                ? Console.red(failed + " failed")
+                ? Console.red(failedText)
                 : dryRun ? Console.yellow("parsed, not run")
-                : total == 0 ? Console.yellow("no scenarios were run") : Console.green("passed");
+                : total == 0 ? Console.yellow("no scenarios were run") : Console.green(failedText);
 
         String featureLine = failed > 0
                 ? Console.red(path)
