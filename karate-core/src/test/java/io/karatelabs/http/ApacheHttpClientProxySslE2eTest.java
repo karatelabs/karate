@@ -256,6 +256,116 @@ class ApacheHttpClientProxySslE2eTest {
         }
     }
 
+    @Test
+    void testProxySystemPropertiesAnswerTheProxysBasic() throws Exception {
+        for (String auth : List.of("null", "{ type: 'ntlm', username: 'bob', password: 'secret2' }")) {
+            try (FakeProxy proxy = new FakeProxy(); SystemProperties ignored = proxyAccount(proxy)) {
+                proxy.requireProxyAuth = true;
+                assertPassed(runFeature(new ApacheHttpClient(), """
+                    Feature: proxy and its account from system properties
+
+                    Scenario: the proxy's Basic challenge is answered with http.proxyUser and http.proxyPassword
+                    * configure auth = %s
+                    * url 'http://example.test'
+                    * path '/hello'
+                    * method get
+                    * status 200
+                    """.formatted(auth)));
+                assertEquals(List.of("Basic YWxpY2U6czNjcmV0"), proxy.proxyAuthHeaders, auth);
+            }
+        }
+    }
+
+    @Test
+    void testTheProxyAccountIsNotSentToTheSameHostAsAnOrigin() throws Exception {
+        for (boolean configured : new boolean[]{true, false}) {
+            // 127.0.0.1 is requested directly: by the bypass list, or as the JVM's default selector does
+            try (FakeProxy proxy = new FakeProxy(); SystemProperties ignored = configured ? new SystemProperties(Map.of()) : proxyAccount(proxy)) {
+                proxy.requireTargetAuth = true;
+                String uri = "http://127.0.0.1:" + proxy.port();
+                String config = configured
+                        ? "{ uri: '" + uri + "', username: 'alice', password: 's3cret', nonProxyHosts: ['127.0.0.1'] }" : "null";
+                assertPassed(runFeature(new ApacheHttpClient(), """
+                    Feature: an origin on the proxy's host and port
+
+                    Scenario: its Basic challenge is not answered with the proxy account
+                    * configure proxy = %s
+                    * url '%s'
+                    * path '/hello'
+                    * method get
+                    * status 401
+                    """.formatted(config, uri)));
+                assertEquals(List.of("GET /hello HTTP/1.1"), proxy.requestLines, "configured: " + configured);
+            }
+        }
+    }
+
+    @Test
+    void testAgentAndKeepAliveSystemProperties() throws Exception {
+        List<String> agents = Collections.synchronizedList(new ArrayList<>());
+        List<Integer> ports = Collections.synchronizedList(new ArrayList<>());
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            agents.add(exchange.getRequestHeaders().getFirst("User-Agent"));
+            ports.add(exchange.getRemoteAddress().getPort());
+            exchange.sendResponseHeaders(200, 2);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write("ok".getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        String feature = """
+            Feature: http.agent and http.keepAlive
+
+            Scenario: two requests
+            * url 'http://127.0.0.1:%d'
+            * method get
+            * status 200
+            * url 'http://127.0.0.1:%d'
+            * method get
+            * status 200
+            """.formatted(server.getAddress().getPort(), server.getAddress().getPort());
+        try {
+            assertPassed(runFeature(new ApacheHttpClient(), feature));
+            assertEquals(ports.get(0), ports.get(1), "the connection is reused by default");
+            assertTrue(agents.get(0).startsWith("Apache-HttpClient"), agents.get(0));
+            try (SystemProperties ignored = new SystemProperties(Map.of("http.agent", "karate-ci", "http.keepAlive", "false"))) {
+                assertPassed(runFeature(new ApacheHttpClient(), feature));
+            }
+            assertNotEquals(ports.get(2), ports.get(3), "http.keepAlive=false opens a connection per request");
+            assertEquals(List.of("karate-ci", "karate-ci"), agents.subList(2, 4));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static SystemProperties proxyAccount(FakeProxy proxy) {
+        return new SystemProperties(Map.of("http.proxyHost", "127.0.0.1", "http.proxyPort", proxy.port() + "",
+                "http.proxyUser", "alice", "http.proxyPassword", "s3cret"));
+    }
+
+    /** Sets system properties; the previous values are restored on close. */
+    static final class SystemProperties implements AutoCloseable {
+
+        final Map<String, String> before = new LinkedHashMap<>();
+
+        SystemProperties(Map<String, String> properties) {
+            properties.forEach((k, v) -> before.put(k, System.setProperty(k, v)));
+        }
+
+        @Override
+        public void close() {
+            before.forEach((k, v) -> {
+                if (v == null) {
+                    System.clearProperty(k);
+                } else {
+                    System.setProperty(k, v);
+                }
+            });
+        }
+    }
+
     /** The default ProxySelector answering {@code proxy}, and a default Authenticator answering only PROXY requests; restored on close. */
     static final class SystemProxy implements AutoCloseable {
 
@@ -311,6 +421,7 @@ class ApacheHttpClientProxySslE2eTest {
         private final CountDownLatch sniSeen = new CountDownLatch(1);
 
         volatile boolean requireProxyAuth;
+        volatile boolean requireTargetAuth;
         volatile String plainResponseBody = "{\"ok\":true}";
 
         FakeProxy() throws IOException {
@@ -402,6 +513,14 @@ class ApacheHttpClientProxySslE2eTest {
                 requestLines.add(requestLine);
                 sendResponse(out, 407, "Proxy Authentication Required", Map.of(
                         "Proxy-Authenticate", "Basic realm=\"karate\"",
+                        "Content-Length", "0",
+                        "Connection", "close"), null);
+                return;
+            }
+            if (requireTargetAuth) {
+                requestLines.add(requestLine);
+                sendResponse(out, 401, "Unauthorized", Map.of(
+                        "WWW-Authenticate", "Basic realm=\"karate\"",
                         "Content-Length", "0",
                         "Connection", "close"), null);
                 return;

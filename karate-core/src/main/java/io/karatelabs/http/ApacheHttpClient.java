@@ -29,6 +29,7 @@ import io.netty.handler.codec.http.cookie.ServerCookieEncoder;
 import org.apache.hc.client5.http.RedirectException;
 import org.apache.hc.client5.http.auth.AuthSchemeFactory;
 import org.apache.hc.client5.http.auth.AuthScope;
+import org.apache.hc.client5.http.auth.ChallengeType;
 import org.apache.hc.client5.http.auth.Credentials;
 import org.apache.hc.client5.http.auth.CredentialsProvider;
 import org.apache.hc.client5.http.auth.NTCredentials;
@@ -367,6 +368,12 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         PoolingHttpClientConnectionManagerBuilder connectionManagerBuilder = PoolingHttpClientConnectionManagerBuilder.create();
         HttpClientBuilder clientBuilder = HttpClientBuilder.create();
         clientBuilder.useSystemProperties();
+        // system properties that httpclient5 no longer reads as of 5.7
+        clientBuilder.setDefaultCredentialsProvider(SYSTEM_CREDENTIALS);
+        clientBuilder.setUserAgent(System.getProperty("http.agent")); // null: the httpclient5 default
+        if (!"true".equalsIgnoreCase(System.getProperty("http.keepAlive", "true"))) {
+            clientBuilder.setConnectionReuseStrategy((req, res, ctx) -> false);
+        }
         clientBuilder.disableContentCompression(); // handle brotli manually with pure-java library
         if (httpRetryEnabled) {
             clientBuilder.setRetryStrategy(new DefaultHttpRequestRetryStrategy(
@@ -504,7 +511,7 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
                 URI proxy = new URI(proxyUri);
                 HttpHost proxyHost = new HttpHost(proxy.getScheme(), proxy.getHost(), proxy.getPort());
                 if (proxyUsername != null && proxyPassword != null) {
-                    proxyScope = new AuthScope(proxy.getHost(), proxy.getPort());
+                    proxyScope = proxyScope(proxy.getHost(), proxy.getPort());
                     clientBuilder.setDefaultCredentialsProvider(credentialsProvider(null));
                 }
                 if (nonProxyHosts != null && !nonProxyHosts.isEmpty()) {
@@ -618,11 +625,46 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         if (proxyScope != null) {
             return credsProvider;
         }
-        CredentialsProvider system = new SystemDefaultCredentialsProvider();
         return (scope, context) -> {
             Credentials found = credsProvider.getCredentials(scope, context);
-            return found != null ? found : system.getCredentials(scope, context);
+            return found != null ? found : SYSTEM_CREDENTIALS.getCredentials(scope, context);
         };
+    }
+
+    private static final CredentialsProvider SYSTEM_AUTHENTICATOR = new SystemDefaultCredentialsProvider();
+
+    /**
+     * The default Authenticator, then the {@code http(s).proxyUser} and {@code http(s).proxyPassword}
+     * system properties, which httpclient5 itself no longer reads as of 5.7.
+     */
+    private static final CredentialsProvider SYSTEM_CREDENTIALS = (scope, context) -> {
+        Credentials found = SYSTEM_AUTHENTICATOR.getCredentials(scope, context);
+        if (found == null) {
+            found = proxyPropertyCredentials("http", scope);
+        }
+        return found != null ? found : proxyPropertyCredentials("https", scope);
+    };
+
+    private static Credentials proxyPropertyCredentials(String protocol, AuthScope scope) {
+        String host = System.getProperty(protocol + ".proxyHost");
+        String port = System.getProperty(protocol + ".proxyPort");
+        String user = System.getProperty(protocol + ".proxyUser");
+        if (scope.getChallengeType() != ChallengeType.PROXY || host == null || port == null || user == null) {
+            return null;
+        }
+        try {
+            if (scope.match(proxyScope(host, Integer.parseInt(port))) < 0) {
+                return null;
+            }
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return new UsernamePasswordCredentials(user, System.getProperty(protocol + ".proxyPassword", "").toCharArray());
+    }
+
+    /** Only a proxy's own challenge: the same host and port requested directly, as an origin, is not given the account. */
+    private static AuthScope proxyScope(String host, int port) {
+        return new AuthScope(null, host, port, null, null, ChallengeType.PROXY);
     }
 
     /**
@@ -1033,7 +1075,7 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
                             bytes = is == null ? new byte[0] : readAll(is, maxBody);
                         }
                     } else {
-                        bytes = EntityUtils.toByteArray(entity);
+                        bytes = EntityUtils.toByteArray(entity, Integer.MAX_VALUE);
                     }
                     response.setBody(bytes, null);
                     response.setContentLength(bytes.length);
