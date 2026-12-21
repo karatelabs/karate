@@ -579,7 +579,8 @@ class RunnerTest {
             Console.setOutput(System.out);
         }
         String output = captured.toString("UTF-8");
-        assertFalse(output.contains("| passed |"), output);
+        assertTrue(output.contains("| no scenarios were run |"), output);
+        assertFalse(output.contains("0 failed"), output);
     }
 
     private static String summaryOf(SuiteResult result) throws Exception {

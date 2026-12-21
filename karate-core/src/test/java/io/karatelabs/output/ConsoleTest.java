@@ -30,6 +30,9 @@ import io.karatelabs.core.Suite;
 import io.karatelabs.gherkin.Feature;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConsoleTest {
@@ -169,7 +172,7 @@ class ConsoleTest {
     }
 
     @Test
-    void testFeatureResultPrintSummary() {
+    void testFeatureResultPrintSummary() throws Exception {
         Console.setColorsEnabled(false);
 
         // Create a simple feature and run it
@@ -190,12 +193,18 @@ class ConsoleTest {
         assertEquals(1, result.getScenarioCount());
         assertNotNull(result.getDisplayName());
 
+        // The failure column must read as a failed-count phrase even when nothing
+        // failed, so the summary pattern stays the same as for a failing feature
+        String output = captureSummary(result, false);
+        assertTrue(output.contains("| 0 failed |"), output);
+        assertFalse(output.contains("| passed |"), output);
+
         // Reset
         Console.setColorsEnabled(true);
     }
 
     @Test
-    void testFeatureResultPrintSummaryWithFailure() {
+    void testFeatureResultPrintSummaryWithFailure() throws Exception {
         Console.setColorsEnabled(false);
 
         // Create a failing feature
@@ -216,8 +225,23 @@ class ConsoleTest {
         assertEquals(1, result.getScenarioCount());
         assertNotNull(result.getFailureMessage());
 
+        // The failing pattern is unchanged: a failed-count phrase in the same slot
+        String output = captureSummary(result, false);
+        assertTrue(output.contains("| 1 failed |"), output);
+
         // Reset
         Console.setColorsEnabled(true);
+    }
+
+    private static String captureSummary(FeatureResult result, boolean dryRun) throws Exception {
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Console.setOutput(new PrintStream(captured, true, "UTF-8"));
+        try {
+            result.printSummary(dryRun);
+        } finally {
+            Console.setOutput(System.out);
+        }
+        return captured.toString("UTF-8");
     }
 
 }
