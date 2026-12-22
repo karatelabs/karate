@@ -27,6 +27,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Singleton prototype for Number instances. Methods wrapped via
@@ -157,6 +158,9 @@ class JsNumberPrototype extends Prototype {
         return result;
     }
 
+    private static final Pattern TRAILING_ZEROS = Pattern.compile("0+$");
+    private static final Pattern EXPONENT_LEADING_ZEROS = Pattern.compile("^0+(?!$)");
+
     /**
      * Spec §21.1.3.2 Number.prototype.toExponential. Always renders as
      * {@code d[.dd]e±dd}. undefined fractionDigits picks the minimum digits
@@ -195,7 +199,7 @@ class JsNumberPrototype extends Prototype {
             String mant = formatted.substring(0, e);
             String exp = formatted.substring(e);
             if (mant.contains(".")) {
-                mant = mant.replaceAll("0+$", "");
+                mant = TRAILING_ZEROS.matcher(mant).replaceAll("");
                 if (mant.endsWith(".")) mant = mant.substring(0, mant.length() - 1);
             }
             formatted = mant + exp;
@@ -207,7 +211,7 @@ class JsNumberPrototype extends Prototype {
         int e = formatted.indexOf('e');
         String mant = formatted.substring(0, e);
         char sign = formatted.charAt(e + 1);
-        String expDigits = formatted.substring(e + 2).replaceFirst("^0+(?!$)", "");
+        String expDigits = EXPONENT_LEADING_ZEROS.matcher(formatted.substring(e + 2)).replaceFirst("");
         return mant + "e" + sign + expDigits;
     }
 
@@ -220,7 +224,7 @@ class JsNumberPrototype extends Prototype {
         if (e < 0) return formatted;
         String mant = formatted.substring(0, e);
         char sign = formatted.charAt(e + 1);
-        String expDigits = formatted.substring(e + 2).replaceFirst("^0+(?!$)", "");
+        String expDigits = EXPONENT_LEADING_ZEROS.matcher(formatted.substring(e + 2)).replaceFirst("");
         return mant + "e" + sign + expDigits;
     }
 

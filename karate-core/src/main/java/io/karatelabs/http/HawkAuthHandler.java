@@ -34,6 +34,7 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Hawk request signing (hapijs/hawk's {@code Authorization: Hawk id="…", ts="…", nonce="…", mac="…"}) as
@@ -92,6 +93,9 @@ public class HawkAuthHandler implements AuthHandler {
         builder.header("Authorization", header(builder.getMethod(), builder.getUri(), hash));
     }
 
+    private static final Pattern BACKSLASH = Pattern.compile("\\\\");
+    private static final Pattern NEWLINE = Pattern.compile("\n");
+
     /** The header for a request to {@code uri}; empty for an algorithm Hawk does not know. */
     String header(String method, String uri, String hash) {
         String algorithm = text("algorithm");
@@ -119,7 +123,7 @@ public class HawkAuthHandler implements AuthHandler {
                 .append(parsed.getHost().toLowerCase(Locale.ROOT)).append('\n').append(port).append('\n')
                 .append(hash == null ? "" : hash).append('\n');
         if (!ext.isEmpty()) {
-            normalized.append(ext.replaceFirst("\\\\", "\\\\\\\\").replaceFirst("\n", "\\\\n"));
+            normalized.append(NEWLINE.matcher(BACKSLASH.matcher(ext).replaceFirst("\\\\\\\\")).replaceFirst("\\\\n"));
         }
         normalized.append('\n');
         if (!app.isEmpty()) {

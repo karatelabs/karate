@@ -25,6 +25,7 @@ package io.karatelabs.js;
 
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Singleton prototype for {@link JsUrl}: the WHATWG accessors, {@code toString} and {@code toJSON}.
@@ -111,10 +112,12 @@ class JsUrlPrototype extends Prototype {
         return u.host != null && !u.host.isEmpty() && !"file".equals(u.scheme);
     }
 
+    private static final Pattern SCHEME = Pattern.compile("[a-z][a-z0-9+.-]*");
+
     private static void setProtocol(JsUrl u, String value) {
         int colon = value.indexOf(':');
         String scheme = (colon < 0 ? value : value.substring(0, colon)).toLowerCase(java.util.Locale.ROOT);
-        if (scheme.isEmpty() || !scheme.matches("[a-z][a-z0-9+.-]*")) {
+        if (scheme.isEmpty() || !SCHEME.matcher(scheme).matches()) {
             return;
         }
         boolean special = JsUrl.SPECIAL.containsKey(scheme);

@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Singleton prototype for String instances. Methods wrapped via
@@ -161,8 +160,6 @@ class JsStringPrototype extends Prototype {
         //   str.split(sep) → literal match on sep (NOT a regex)
         //   str.split(/re/) → regex match
         //   limit (arg[1]) if provided truncates the result
-        // Java's String.split treats sep as a regex, so '|a|b|'.split('|') would
-        // explode (| is alternation) — quote literal seps with Pattern.quote.
         if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) {
             JsArray single = new JsArray(new ArrayList<>(1));
             single.list.add(s);
@@ -186,11 +183,16 @@ class JsStringPrototype extends Prototype {
             }
             return new JsArray(result);
         }
-        // -1 to keep trailing empty segments (JS-compatible, Java default drops them)
-        String[] parts = s.split(Pattern.quote(sep), -1);
-        int take = (limit >= 0 && parts.length > limit) ? (int) limit : parts.length;
+        List<String> parts = new ArrayList<>();
+        int from = 0;
+        for (int at = s.indexOf(sep); at >= 0; at = s.indexOf(sep, from)) {
+            parts.add(s.substring(from, at));
+            from = at + sep.length();
+        }
+        parts.add(s.substring(from));
+        int take = (limit >= 0 && parts.size() > limit) ? (int) limit : parts.size();
         List<Object> result = new ArrayList<>(take);
-        for (int i = 0; i < take; i++) result.add(parts[i]);
+        for (int i = 0; i < take; i++) result.add(parts.get(i));
         return new JsArray(result);
     }
 

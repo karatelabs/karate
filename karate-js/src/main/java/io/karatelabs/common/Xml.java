@@ -51,6 +51,7 @@ import java.io.StringWriter;
 import java.util.*;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 public class Xml {
 
@@ -929,6 +930,8 @@ public class Xml {
         return toObject(node, ElementMap.NAMES, node.getNodeType() == Node.ELEMENT_NODE ? declared(node, declaredAbove(node)) : Declared.NONE);
     }
 
+    private static final Pattern PREFIX = Pattern.compile("(^.*:)");
+
     // names is 0 where prefixes are removed, as nothing is known of a name then. scope is the prefixes
     // declared for the node, by which a name is resolved when its XML is not namespace-aware
     private static Object toObject(Node node, int names, Declared scope) {
@@ -943,7 +946,7 @@ public class Xml {
                 node = node.getNextSibling();
             }
             String name = removeNamespace
-                    ? node.getNodeName().replaceFirst("(^.*:)", "") : node.getNodeName();
+                    ? PREFIX.matcher(node.getNodeName()).replaceFirst("") : node.getNodeName();
             Declared own = scope == null ? null : declared(node, scope);
             map.add(name, toObject(node, names, own));
             if (!removeNamespace) {
@@ -1282,7 +1285,7 @@ public class Xml {
                 continue;
             }
             String childName = removeNamespace
-                    ? child.getNodeName().replaceFirst("(^.*:)", "") : child.getNodeName();
+                    ? PREFIX.matcher(child.getNodeName()).replaceFirst("") : child.getNodeName();
             Declared own = scope == null ? null : declared(child, scope);
             Object childValue = toObject(child, names, own);
             boolean repeated = map.containsKey(childName);

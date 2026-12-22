@@ -47,6 +47,10 @@ class StepUtilsTest {
         // letters are ASCII only
         assertFalse(StepUtils.isValidVariableName("\u00e9"));
         assertFalse(StepUtils.isValidVariableName("caf\u00e9"));
+        assertFalse(StepUtils.isValidVariableName("$foo"));
+        assertFalse(StepUtils.isValidVariableName("foo$"));
+        assertFalse(StepUtils.isValidVariableName(" foo"));
+        assertFalse(StepUtils.isValidVariableName("foo "));
     }
 
     @Test

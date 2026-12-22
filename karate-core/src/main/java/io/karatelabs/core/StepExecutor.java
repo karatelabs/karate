@@ -1640,7 +1640,7 @@ public class StepExecutor {
                 // Verify it starts with a valid identifier
                 int firstDot = basePath.indexOf('.');
                 String varName = firstDot > 0 ? basePath.substring(0, firstDot) : basePath;
-                if (varName.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
+                if (StepUtils.isValidVariableName(varName)) {
                     Object target;
                     String jsonPath = "$" + expr.substring(splitIdx);
                     if (firstDot > 0) {
@@ -1669,10 +1669,9 @@ public class StepExecutor {
         // Handle "varname $jsonpath" pattern for JSONPath on a variable
         // e.g., "jsonVar $.root.foo._" means apply JSONPath "$.root.foo._" to jsonVar
         int dollarIdx = expr.indexOf(" $");
-        int gapIdx = whitespaceIndex(expr);
-        if (gapIdx > 0 && (dollarIdx < 0 || gapIdx < dollarIdx) && expr.substring(gapIdx).trim().startsWith("$")
-                && runtime.getVariable(expr.substring(0, gapIdx)) instanceof Node) {
-            dollarIdx = gapIdx; // XML is read by the path after its name, whatever parts the two
+        if (spaceIdx > 0 && (dollarIdx < 0 || spaceIdx < dollarIdx) && expr.substring(spaceIdx).trim().startsWith("$")
+                && runtime.getVariable(expr.substring(0, spaceIdx)) instanceof Node) {
+            dollarIdx = spaceIdx; // XML is read by the path after its name, whatever parts the two
         }
         if (dollarIdx > 0) {
             String varName = expr.substring(0, dollarIdx).trim();
@@ -1838,12 +1837,14 @@ public class StepExecutor {
         return -1;
     }
 
+    private static final Pattern XPATH_FUNCTION = Pattern.compile("^[a-z-]+\\(.+");
+
     /**
      * Checks if text is an XPath function like count(), sum(), etc.
      * Pattern: starts with lowercase letters followed by opening paren.
      */
     private boolean isXPathFunction(String text) {
-        return text.matches("^[a-z-]+\\(.+");
+        return XPATH_FUNCTION.matcher(text).matches();
     }
 
     /**
@@ -2181,6 +2182,8 @@ public class StepExecutor {
     private static final java.util.regex.Pattern BARE_REFERENCE =
             java.util.regex.Pattern.compile("[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*|\\[\\d+])*");
 
+    private static final java.util.regex.Pattern REFERENCE_HEAD_END = java.util.regex.Pattern.compile("[.\\[]");
+
     /**
      * Relaxed JSON reads an unquoted value as a string, so {@code { id: foo.id }} holds the text
      * "foo.id" — almost never what the author meant when {@code foo} is a variable. Warn (never fail:
@@ -2198,7 +2201,7 @@ public class StepExecutor {
             if (!unquoted.matcher(expr).find()) {
                 return;
             }
-            String head = s.split("[.\\[]", 2)[0];
+            String head = REFERENCE_HEAD_END.split(s, 2)[0];
             Object defined;
             try {
                 defined = runtime.getVariable(head);

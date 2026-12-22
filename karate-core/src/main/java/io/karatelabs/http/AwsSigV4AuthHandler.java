@@ -47,6 +47,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * AWS Signature Version 4: signs the request as it will go on the wire, so it runs after
@@ -176,10 +177,12 @@ public class AwsSigV4AuthHandler implements AuthHandler {
         return new Signed(added, canonicalRequest, stringToSign);
     }
 
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
     private static String canonicalHeaderValue(List<String> values) {
         List<String> trimmed = new ArrayList<>(values.size());
         for (String value : values) {
-            trimmed.add(String.join(" ", value.trim().split("\\s+")));
+            trimmed.add(String.join(" ", WHITESPACE.split(value.trim())));
         }
         return String.join(",", trimmed);
     }

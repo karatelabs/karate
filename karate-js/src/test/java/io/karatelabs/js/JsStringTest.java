@@ -201,6 +201,39 @@ class JsStringTest extends EvalBase {
     }
 
     @Test
+    void testSplitLiteralSeparatorKeepsEverySegment() {
+        assertEquals(List.of("", "a", "b"), eval("',a,b'.split(',')"));
+        assertEquals(List.of("a", "b", ""), eval("'a,b,'.split(',')"));
+        assertEquals(List.of("a", "", "", "b"), eval("'a,,,b'.split(',')"));
+        assertEquals(List.of("", ""), eval("','.split(',')"));
+        assertEquals(List.of("a", "b", "c"), eval("'a::b::c'.split('::')"));
+        assertEquals(List.of("a", ":b"), eval("'a:::b'.split('::')"));
+        assertEquals(List.of("a", "b", "c"), eval("'a.b.c'.split('.')"));
+        assertEquals(List.of("a", "b", "c"), eval("'a|b|c'.split('|')"));
+        assertEquals(List.of("a", "b", "c"), eval("'a\\\\b\\\\c'.split('\\\\')"));
+        assertEquals(List.of("abc"), eval("'abc'.split(',')"));
+        assertEquals(List.of(""), eval("''.split(',')"));
+        assertEquals(List.of("", "a"), eval("'aaa'.split('aa')"));
+        assertEquals(List.of("", "", ""), eval("'aaaa'.split('aa')"));
+    }
+
+    @Test
+    void testSplitMatchesCodeUnitsNotCodePoints() {
+        // a lone surrogate separator splits inside a surrogate pair, as the spec's code-unit search does
+        assertEquals(List.of("", "\uDE00"), eval("'\\uD83D\\uDE00'.split('\\uD83D')"));
+    }
+
+    @Test
+    void testSplitLiteralSeparatorWithLimit() {
+        assertEquals(new java.util.ArrayList<String>(), eval("',a,b,'.split(',', 0)"));
+        assertEquals(List.of(""), eval("',a,b,'.split(',', 1)"));
+        assertEquals(List.of("", "a"), eval("',a,b,'.split(',', 2)"));
+        assertEquals(List.of("", "a", "b", ""), eval("',a,b,'.split(',', 4)"));
+        assertEquals(List.of("", "a", "b", ""), eval("',a,b,'.split(',', 10)"));
+        assertEquals(List.of(""), eval("''.split(',', 5)"));
+    }
+
+    @Test
     void testSplitResultIsMutable() {
         // The array returned from split() must support pop/push/shift — surfaced
         // in D1 where 'Sarah Chen'.split(' ').pop() threw "Error: null" because

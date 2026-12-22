@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.IntPredicate;
+import java.util.regex.Pattern;
 
 /**
  * WHATWG URL: the parser and serializer for the common cases. Not modelled: Windows
@@ -354,12 +355,14 @@ class JsUrl extends JsObject {
         return true;
     }
 
+    private static final Pattern LEADING_ZEROS = Pattern.compile("^0+(?=.)");
+
     /** Digits only, at most 65535; -1 otherwise. */
     static int parsePort(String p) {
         if (p.isEmpty() || !p.chars().allMatch(c -> c >= '0' && c <= '9')) {
             return -1;
         }
-        String digits = p.replaceFirst("^0+(?=.)", "");
+        String digits = LEADING_ZEROS.matcher(p).replaceFirst("");
         return digits.length() > 5 || Integer.parseInt(digits) > 65535 ? -1 : Integer.parseInt(digits);
     }
 

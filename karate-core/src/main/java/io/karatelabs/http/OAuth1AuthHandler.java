@@ -46,6 +46,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * OAuth 1.0 (RFC 5849) request signing, signed at send time over the final method, URL, form body and body, as
@@ -192,6 +193,8 @@ public class OAuth1AuthHandler implements AuthHandler {
         }
     }
 
+    private static final Pattern EQUALS = Pattern.compile("=");
+
     /**
      * Signs over {@code uri} (its query params read decoded) and the decoded form {@code bodyParams}; {@code body} is
      * hashed into {@code oauth_body_hash} when {@code includeBodyHash} is set and it is not null.
@@ -234,7 +237,7 @@ public class OAuth1AuthHandler implements AuthHandler {
             normalized.add(encode(param[0]) + "=" + encode(param[1]));
         }
         // sorted by name then value, both encoded: ' ' sorts before any character an encoded string holds
-        normalized.sort(Comparator.comparing(s -> s.replaceFirst("=", " ")));
+        normalized.sort(Comparator.comparing(s -> EQUALS.matcher(s).replaceFirst(" ")));
         String baseString = encode(method.toUpperCase(Locale.ROOT)) + "&" + encode(baseUri(parsed)) + "&"
                 + encode(String.join("&", normalized));
         String signature = signature(baseString);

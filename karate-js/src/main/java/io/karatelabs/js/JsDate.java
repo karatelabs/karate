@@ -33,6 +33,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.Date;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * JavaScript Date wrapper. Stores [[DateValue]] as a {@code double} (NaN means
@@ -281,6 +282,9 @@ non-sealed class JsDate extends JsObject implements JsDateValue {
 
     // ---------- string parser ----------
 
+    private static final Pattern YEAR = Pattern.compile("[+-]?\\d{4,6}");
+    private static final Pattern YEAR_MONTH = Pattern.compile("[+-]?\\d{4,6}-\\d{2}");
+
     /**
      * Returns a UTC time value for the given string, or NaN if unparseable.
      * Recognised forms (ES Date Time String Format, §21.4.1.18):
@@ -316,11 +320,11 @@ non-sealed class JsDate extends JsObject implements JsDateValue {
         // Date-only forms: YYYY, YYYY-MM, YYYY-MM-DD → midnight UTC.
         if (!dateStr.contains("T") && !dateStr.contains(" ")) {
             try {
-                if (dateStr.matches("[+-]?\\d{4,6}")) {
+                if (YEAR.matcher(dateStr).matches()) {
                     int y = Integer.parseInt(dateStr);
                     return LocalDate.of(y, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
                 }
-                if (dateStr.matches("[+-]?\\d{4,6}-\\d{2}")) {
+                if (YEAR_MONTH.matcher(dateStr).matches()) {
                     int dash = dateStr.lastIndexOf('-');
                     int y = Integer.parseInt(dateStr.substring(0, dash));
                     int m = Integer.parseInt(dateStr.substring(dash + 1));
