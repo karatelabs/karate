@@ -40,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Static utility methods for step execution.
@@ -103,13 +104,15 @@ public class StepUtils {
         return new ParsedFeaturePath(rawPath, null, false, null);
     }
 
+    private static final Pattern VARIABLE_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
+
     /**
      * Check if a string is a valid Karate variable name.
      * Must start with letter or underscore, followed by letters, digits, or underscores.
      */
     public static boolean isValidVariableName(String name) {
         return name != null && !name.isEmpty()
-                && name.matches("[a-zA-Z_][a-zA-Z0-9_]*");
+                && VARIABLE_NAME.matcher(name).matches();
     }
 
     /**

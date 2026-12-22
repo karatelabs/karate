@@ -30,6 +30,26 @@ class StepUtilsTest {
     }
 
     @Test
+    void testIsValidVariableName() {
+        assertTrue(StepUtils.isValidVariableName("foo"));
+        assertTrue(StepUtils.isValidVariableName("Foo_bar2"));
+        assertTrue(StepUtils.isValidVariableName("a"));
+        assertTrue(StepUtils.isValidVariableName("_"));
+        assertTrue(StepUtils.isValidVariableName("_private"));
+        assertFalse(StepUtils.isValidVariableName(null));
+        assertFalse(StepUtils.isValidVariableName(""));
+        assertFalse(StepUtils.isValidVariableName("1foo"));
+        assertFalse(StepUtils.isValidVariableName("foo-bar"));
+        assertFalse(StepUtils.isValidVariableName("foo bar"));
+        assertFalse(StepUtils.isValidVariableName("foo.bar"));
+        // the whole string must match, so a trailing line break is not a name
+        assertFalse(StepUtils.isValidVariableName("foo\n"));
+        // letters are ASCII only
+        assertFalse(StepUtils.isValidVariableName("\u00e9"));
+        assertFalse(StepUtils.isValidVariableName("caf\u00e9"));
+    }
+
+    @Test
     void testDeepCopyNull() {
         assertNull(StepUtils.deepCopy(null));
     }
