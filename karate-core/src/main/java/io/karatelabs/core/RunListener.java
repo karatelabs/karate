@@ -29,23 +29,23 @@ package io.karatelabs.core;
  *
  * <p>Usage example:</p>
  * <pre>
- * Suite.of("features/")
+ * Runner.path("classpath:features")
  *     .listener(event -> {
- *         switch (event.getType()) {
- *             case SCENARIO_ENTER -> {
- *                 System.out.println("Starting: " + event.getScenarioRuntime().getScenario().getName());
- *             }
- *             case STEP_EXIT -> {
- *                 StepResult sr = event.getStepResult();
- *                 if (sr != null &amp;&amp; sr.isFailed()) {
- *                     System.out.println("Step failed: " + event.getStep().getText());
- *                 }
+ *         if (event instanceof ScenarioRunEvent e &amp;&amp; e.getType() == RunEventType.SCENARIO_ENTER) {
+ *             System.out.println("Starting: " + e.source().getScenario().getName());
+ *         } else if (event instanceof StepRunEvent e &amp;&amp; e.getType() == RunEventType.STEP_EXIT) {
+ *             StepResult sr = e.result();
+ *             if (sr != null &amp;&amp; sr.isFailed()) {
+ *                 System.out.println("Step failed: " + e.step().getText());
  *             }
  *         }
  *         return true;
  *     })
- *     .run();
+ *     .parallel(1);
  * </pre>
+ *
+ * <p>{@link RunEvent} carries only the type and timestamp; the runtime objects are on the concrete
+ * event record ({@link ScenarioRunEvent}, {@link StepRunEvent}, {@link FeatureRunEvent}, ...).</p>
  *
  * <p>Thread safety: Events are fired on different threads during parallel execution.
  * Implementations must be thread-safe - avoid shared mutable state or use proper synchronization.</p>

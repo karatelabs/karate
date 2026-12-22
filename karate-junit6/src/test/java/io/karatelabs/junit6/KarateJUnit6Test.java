@@ -23,6 +23,8 @@
  */
 package io.karatelabs.junit6;
 
+import io.karatelabs.core.RunEventType;
+import io.karatelabs.core.ScenarioRunEvent;
 import org.junit.jupiter.api.DynamicNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -30,8 +32,12 @@ import org.junit.jupiter.api.TestFactory;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -95,6 +101,31 @@ class KarateJUnit6Test {
         try (Stream<Path> paths = Files.list(junitXmlDir)) {
             assertTrue(paths.anyMatch(p -> p.toString().endsWith(".xml")), "no JUnit XML report written to " + junitXmlDir);
         }
+    }
+
+
+    /**
+     * A RunListener registered on the builder receives the run's events, with the
+     * scenario runtime reachable from the scenario events.
+     */
+    @Test
+    void testListener() {
+        List<String> entered = new CopyOnWriteArrayList<>();
+        List<String> exited = new CopyOnWriteArrayList<>();
+        long nodes = Karate.run("sample")
+                .relativeTo(getClass())
+                .listener(event -> {
+                    if (event instanceof ScenarioRunEvent e) {
+                        String name = e.source().getScenario().getName();
+                        (e.getType() == RunEventType.SCENARIO_ENTER ? entered : exited).add(name);
+                    }
+                    return true;
+                })
+                .stream()
+                .count();
+        assertTrue(nodes > 0);
+        assertFalse(entered.isEmpty(), "listener saw no SCENARIO_ENTER");
+        assertEquals(entered.size(), exited.size());
     }
 
 }

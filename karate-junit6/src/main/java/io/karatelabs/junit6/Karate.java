@@ -23,6 +23,7 @@
  */
 package io.karatelabs.junit6;
 
+import io.karatelabs.core.RunListener;
 import io.karatelabs.core.Runner;
 import io.karatelabs.http.HttpClientFactory;
 import org.junit.jupiter.api.DynamicNode;
@@ -281,6 +282,18 @@ public class Karate implements Iterable<DynamicNode> {
      */
     public Karate httpClientFactory(HttpClientFactory factory) {
         delegate.httpClientFactory(factory);
+        return this;
+    }
+
+    /**
+     * Add a listener for runtime events (the v2 replacement for the v1 {@code RuntimeHook}).
+     * May be called more than once. Events fire on the Karate execution threads.
+     *
+     * @param listener the run listener
+     * @return this instance for chaining
+     */
+    public Karate listener(RunListener listener) {
+        delegate.listener(listener);
         return this;
     }
 
