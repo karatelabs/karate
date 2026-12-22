@@ -282,6 +282,7 @@ public class JsLexer extends BaseLexer {
 
     private TokenType scanDoubleString() {
         pos++; col++; // consume opening "
+        boolean escaped = false;
         while (pos < length) {
             char c = source.charAt(pos);
             if (c == '"') {
@@ -289,9 +290,9 @@ public class JsLexer extends BaseLexer {
                 break;
             }
             if (c == '\\' && pos + 1 < length) {
-                // Skip escape sequence
+                escaped = true;
                 char next = source.charAt(pos + 1);
-                if (next == '\n') {
+                if (next == '\n' || next == '\u2028' || next == '\u2029') {
                     pos += 2;
                     line++;
                     col = 0;
@@ -310,11 +311,15 @@ public class JsLexer extends BaseLexer {
                 col++;
             }
         }
+        if (escaped) {
+            checkStringEscapes();
+        }
         return D_STRING;
     }
 
     private TokenType scanSingleString() {
         pos++; col++; // consume opening '
+        boolean escaped = false;
         while (pos < length) {
             char c = source.charAt(pos);
             if (c == '\'') {
@@ -322,9 +327,9 @@ public class JsLexer extends BaseLexer {
                 break;
             }
             if (c == '\\' && pos + 1 < length) {
-                // Skip escape sequence
+                escaped = true;
                 char next = source.charAt(pos + 1);
-                if (next == '\n') {
+                if (next == '\n' || next == '\u2028' || next == '\u2029') {
                     pos += 2;
                     line++;
                     col = 0;
@@ -342,6 +347,9 @@ public class JsLexer extends BaseLexer {
                 pos++;
                 col++;
             }
+        }
+        if (escaped) {
+            checkStringEscapes();
         }
         return S_STRING;
     }
@@ -384,55 +392,6 @@ public class JsLexer extends BaseLexer {
                 advance();
                 if (isAtEnd()) {
                     break;
-                }
-                char esc = peek();
-                // Spec: in non-tagged template literals, malformed escape sequences are
-                // early errors. We have no way to tell tag vs no-tag at lex time, so we
-                // reject at lex time; tagged templates are not yet supported anyway.
-                // Invalid legacy octal: \1..\9 or \0 followed by a decimal digit.
-                if (esc >= '1' && esc <= '9') {
-                    throw new ParserException("invalid escape sequence in template literal: \\" + esc);
-                }
-                if (esc == '0' && peek(1) >= '0' && peek(1) <= '9') {
-                    throw new ParserException("invalid escape sequence in template literal: \\0" + peek(1));
-                }
-                // Hex escape backslash-x HH — require exactly two hex digits.
-                if (esc == 'x') {
-                    if (!isHexDigit(peek(1)) || !isHexDigit(peek(2))) {
-                        throw new ParserException("invalid hex escape sequence in template literal");
-                    }
-                }
-                // Unicode escape backslash-u HHHH or backslash-u {H...} — require proper form.
-                if (esc == 'u') {
-                    char next = peek(1);
-                    if (next == '{') {
-                        // backslash-u { codepoint } — one or more hex digits, closed by }
-                        int j = 2;
-                        if (!isHexDigit(peek(j))) {
-                            throw new ParserException("invalid unicode escape sequence in template literal");
-                        }
-                        int codepoint = 0;
-                        while (isHexDigit(peek(j))) {
-                            char h = peek(j);
-                            int v = (h >= '0' && h <= '9') ? h - '0'
-                                    : (h >= 'a' && h <= 'f') ? h - 'a' + 10
-                                    : h - 'A' + 10;
-                            codepoint = (codepoint << 4) | v;
-                            if (codepoint > 0x10FFFF) {
-                                throw new ParserException("unicode escape sequence out of range in template literal");
-                            }
-                            j++;
-                        }
-                        if (peek(j) != '}') {
-                            throw new ParserException("invalid unicode escape sequence in template literal");
-                        }
-                    } else {
-                        // backslash-u HHHH — four hex digits
-                        if (!isHexDigit(peek(1)) || !isHexDigit(peek(2))
-                                || !isHexDigit(peek(3)) || !isHexDigit(peek(4))) {
-                            throw new ParserException("invalid unicode escape sequence in template literal");
-                        }
-                    }
                 }
                 advance();
                 continue;
@@ -982,78 +941,141 @@ public class JsLexer extends BaseLexer {
         }
     }
 
+    private void checkStringEscapes() {
+        boolean closed = pos > tokenStart + 1 && source.charAt(pos - 1) == source.charAt(tokenStart);
+        String interior = source.substring(tokenStart + 1, closed ? pos - 1 : pos);
+        if (cook(interior, false) == null) {
+            throw new ParserException(String.format(
+                    "invalid escape sequence in string literal at %d:%d", tokenLine + 1, tokenCol + 1));
+        }
+    }
+
     /** StringValue of a string-literal interior: escape sequences decoded to
      *  their characters. Shared by runtime evaluation (Interpreter) and the
      *  parser's {@code __proto__}-key comparison (B.3.1 counts escaped
-     *  spellings). */
+     *  spellings). The lexer has already rejected a malformed escape. */
     public static String unescapeStringLiteral(String s) {
-        if (s.indexOf('\\') == -1) {
+        return cook(s, false);
+    }
+
+    /** Template Value (TV) of a template segment's source text, or {@code null}
+     *  when it holds a malformed escape — a SyntaxError untagged, an undefined
+     *  cooked string when tagged. */
+    public static String cookTemplate(String s) {
+        return cook(s, true);
+    }
+
+    /** Template Raw Value (TRV): the source text with CR and CRLF as LF. */
+    public static String templateRaw(String s) {
+        if (s.indexOf('\r') == -1) {
+            return s;
+        }
+        return s.replace("\r\n", "\n").replace('\r', '\n');
+    }
+
+    private static String cook(String s, boolean template) {
+        if (s.indexOf('\\') == -1 && (!template || s.indexOf('\r') == -1)) {
             return s; // no escapes, fast path
         }
-        StringBuilder sb = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
+        int n = s.length();
+        StringBuilder sb = new StringBuilder(n);
+        for (int i = 0; i < n; i++) {
             char c = s.charAt(i);
-            if (c == '\\' && i + 1 < s.length()) {
-                char next = s.charAt(i + 1);
-                switch (next) {
-                    case 'n' -> { sb.append('\n'); i++; }
-                    case 'r' -> { sb.append('\r'); i++; }
-                    case 't' -> { sb.append('\t'); i++; }
-                    case 'b' -> { sb.append('\b'); i++; }
-                    case 'f' -> { sb.append('\f'); i++; }
-                    case 'v' -> { sb.append((char) 0x0B); i++; }
-                    case '0' -> { sb.append('\0'); i++; }
-                    case '\\' -> { sb.append('\\'); i++; }
-                    case '\'' -> { sb.append('\''); i++; }
-                    case '"' -> { sb.append('"'); i++; }
-                    case 'x' -> {
-                        // Hex escape: backslash-x followed by exactly 2 hex digits
-                        if (i + 3 < s.length()) {
-                            try {
-                                int code = Integer.parseInt(s.substring(i + 2, i + 4), 16);
-                                sb.append((char) code);
-                                i += 3;
-                            } catch (NumberFormatException e) {
-                                sb.append(c); // invalid escape, keep backslash
-                            }
-                        } else {
-                            sb.append(c);
-                        }
-                    }
-                    case 'u' -> {
-                        int close = i + 2 < s.length() && s.charAt(i + 2) == '{' ? s.indexOf('}', i + 3) : -1;
-                        if (close > i + 3) { // u-brace code point escape (§12.9.4)
-                            try {
-                                int cp = Integer.parseInt(s.substring(i + 3, close), 16);
-                                if (cp <= 0x10FFFF) {
-                                    sb.appendCodePoint(cp);
-                                    i = close;
-                                    break;
-                                }
-                            } catch (NumberFormatException e) {
-                                // not a code point escape: fall through to the 4-digit form
-                            }
-                        }
-                        // Unicode escape sequence (4 hex digits)
-                        if (i + 5 < s.length()) {
-                            try {
-                                int code = Integer.parseInt(s.substring(i + 2, i + 6), 16);
-                                sb.append((char) code);
-                                i += 5;
-                            } catch (NumberFormatException e) {
-                                sb.append(c); // invalid escape, keep as-is
-                            }
-                        } else {
-                            sb.append(c);
-                        }
-                    }
-                    default -> sb.append(c); // unknown escape, keep backslash
+            if (c == '\r' && template) {
+                sb.append('\n');
+                if (i + 1 < n && s.charAt(i + 1) == '\n') {
+                    i++;
                 }
-            } else {
+                continue;
+            }
+            if (c != '\\' || i + 1 == n) {
                 sb.append(c);
+                continue;
+            }
+            char e = s.charAt(++i);
+            switch (e) {
+                case 'n' -> sb.append('\n');
+                case 'r' -> sb.append('\r');
+                case 't' -> sb.append('\t');
+                case 'b' -> sb.append('\b');
+                case 'f' -> sb.append('\f');
+                case 'v' -> sb.append((char) 0x0B);
+                // LineContinuation: contributes nothing
+                case '\n', '\u2028', '\u2029' -> {
+                }
+                case '\r' -> {
+                    if (i + 1 < n && s.charAt(i + 1) == '\n') {
+                        i++;
+                    }
+                }
+                case 'x' -> {
+                    int code = hexValue(s, i + 1, i + 3);
+                    if (code < 0) {
+                        return null;
+                    }
+                    sb.append((char) code);
+                    i += 2;
+                }
+                case 'u' -> {
+                    if (i + 1 < n && s.charAt(i + 1) == '{') {
+                        int close = s.indexOf('}', i + 2);
+                        int cp = close < 0 ? -1 : hexValue(s, i + 2, close);
+                        if (cp < 0) {
+                            return null;
+                        }
+                        sb.appendCodePoint(cp);
+                        i = close;
+                    } else {
+                        int code = hexValue(s, i + 1, i + 5);
+                        if (code < 0) {
+                            return null;
+                        }
+                        sb.append((char) code);
+                        i += 4;
+                    }
+                }
+                default -> {
+                    if (e < '0' || e > '9') {
+                        sb.append(e); // NonEscapeCharacter, quotes and backslash included
+                    } else if (e == '0' && (i + 1 == n || !isDigit(s.charAt(i + 1)))) {
+                        sb.append('\0');
+                    } else if (template) {
+                        return null;
+                    } else if (e >= '8') {
+                        sb.append(e); // NonOctalDecimalEscapeSequence (B.1.2)
+                    } else {
+                        // LegacyOctalEscapeSequence (B.1.2): up to three digits, value <= 0377
+                        int value = e - '0';
+                        int more = e <= '3' ? 2 : 1;
+                        while (more-- > 0 && i + 1 < n && s.charAt(i + 1) >= '0' && s.charAt(i + 1) <= '7') {
+                            value = value * 8 + (s.charAt(++i) - '0');
+                        }
+                        sb.append((char) value);
+                    }
+                }
             }
         }
         return sb.toString();
+    }
+
+    /** The value of the hex digits in {@code s[from, to)}, or -1 if the range is empty,
+     *  short, not all hex, or above U+10FFFF. */
+    private static int hexValue(String s, int from, int to) {
+        if (from >= to || to > s.length()) {
+            return -1;
+        }
+        int value = 0;
+        for (int i = from; i < to; i++) {
+            char h = s.charAt(i);
+            if (!isHexDigit(h)) {
+                return -1;
+            }
+            value = value * 16 + Character.digit(h, 16);
+            if (value > 0x10FFFF) {
+                return -1;
+            }
+        }
+        return value;
     }
 
 }

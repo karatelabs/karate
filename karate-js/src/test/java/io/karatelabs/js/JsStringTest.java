@@ -1,5 +1,6 @@
 package io.karatelabs.js;
 
+import io.karatelabs.parser.ParserException;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -418,6 +419,89 @@ class JsStringTest extends EvalBase {
         assertEquals(0x1F600, eval("'\\u{1F600}'.codePointAt(0)"));
         assertEquals("A", eval("'\\u0041'"));
         assertEquals("\\u{41}", eval("'\\\\u{41}'"));
+    }
+
+    @Test
+    void testNonEscapeCharacterIsTheCharacterItself() {
+        assertEquals("d", eval("'\\d'"));
+        assertEquals("/", eval("'\\/'"));
+        assertEquals("-", eval("\"\\-\""));
+        assertEquals("a.b$", eval("'a\\.b\\$'"));
+        assertEquals("C:\temp", eval("'C:\\temp'"));
+        assertEquals("\u000B\f\b", eval("'\\v\\f\\b'"));
+        assertEquals("\0", eval("'\\0'"));
+        assertEquals("AB\u00e9", eval("'\\x41\\u0042\\u{E9}'"));
+        assertEquals("\\d", eval("'\\\\d'"));
+    }
+
+    @Test
+    void testLegacyOctalAndNonOctalDecimalEscapes() {
+        assertEquals("A", eval("'\\101'"));
+        assertEquals("\u0001", eval("'\\01'"));
+        assertEquals("\u00ff", eval("'\\377'"));
+        assertEquals("\u001f" + "8", eval("'\\378'"));
+        assertEquals("\u0000" + "8", eval("'\\08'"));
+        assertEquals("89", eval("'\\8\\9'"));
+    }
+
+    @Test
+    void testLineContinuation() {
+        assertEquals("ab", eval("'a\\\nb'"));
+        assertEquals("ab", eval("'a\\\r\nb'"));
+        assertEquals("ab", eval("\"a\\\rb\""));
+        assertEquals("ab", eval("'a\\" + '\u2028' + "b'"));
+        assertEquals("ab", eval("'a\\" + '\u2029' + "b'"));
+        assertEquals("ab", eval("`a\\\r\nb`"));
+    }
+
+    @Test
+    void testMalformedStringEscapeIsASyntaxError() {
+        for (String js : new String[]{"'\\x4'", "'\\xg0'", "'\\u12'", "'\\u{}'", "'\\u{110000}'", "\"\\u{41\"", "'\\u'"}) {
+            assertThrows(ParserException.class, () -> eval(js), js);
+        }
+    }
+
+    @Test
+    void testTemplateEscapes() {
+        assertEquals("`", eval("`\\``"));
+        assertEquals("${x}", eval("var x = 1; `\\${x}`"));
+        assertEquals("$1", eval("var x = 1; `\\$${x}`"));
+        assertEquals("d/", eval("`\\d\\/`"));
+        assertEquals("a\nb", eval("`a\r\nb`"));
+        assertEquals("a\nb\nc", eval("`a\rb\r\nc`"));
+        assertEquals("\0", eval("`\\0`"));
+        for (String js : new String[]{"`\\x4`", "`\\u{110000}`", "`\\u12`", "`\\1`", "`\\01`", "`\\8`", "`a${1}\\x`"}) {
+            assertThrows(ParserException.class, () -> eval(js), js);
+        }
+    }
+
+    @Test
+    void testTaggedTemplateRawAndInvalidEscapes() {
+        assertEquals("\\d\\n\\`", eval("String.raw`\\d\\n\\``"));
+        assertEquals("\\${x}", eval("String.raw`\\${x}`"));
+        assertEquals("a\nb\nc", eval("String.raw`a\r\nb\rc`"));
+        assertEquals("a\\\nb", eval("String.raw`a\\\r\nb`"));
+        assertEquals(true, eval("function t(s) { return s[0] === undefined && s.raw[0] === '\\\\x4' && s[1] === 'ok' && s.raw[1] === 'ok' }"
+                + " t`\\x4${1}ok`"));
+        assertEquals(true, eval("function t(s) { return s[0] === undefined && s.raw[0] === '\\\\u{110000}\\\\1' } t`\\u{110000}\\1`"));
+        assertEquals("\\unicode", eval("String.raw`\\unicode`"));
+    }
+
+    @Test
+    void testRegexLiteralSourceIsVerbatim() {
+        assertEquals("\\d+\\/[\\-\\]]\\.", eval("/\\d+\\/[\\-\\]]\\./.source"));
+        assertEquals(true, eval("/^\\d+$/.test('123')"));
+        assertEquals("a-b", eval("'a/b'.replace(/\\//, '-')"));
+        assertEquals(true, eval("new RegExp('\\\\d+').test('42')"));
+        // a single backslash in a string literal is consumed before RegExp sees it, as in a browser
+        assertEquals(false, eval("new RegExp('^\\d+$').test('42')"));
+        assertEquals(true, eval("new RegExp('^\\d+$').test('ddd')"));
+    }
+
+    @Test
+    void testJsonParseHasItsOwnStringGrammar() {
+        assertEquals("a/b\\", eval("JSON.parse('\"a\\\\/b\\\\\\\\\"')"));
+        assertThrows(Exception.class, () -> eval("JSON.parse('\"\\\\d\"')"));
     }
 
     @Test

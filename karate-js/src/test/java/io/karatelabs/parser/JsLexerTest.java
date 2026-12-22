@@ -467,4 +467,12 @@ class JsLexerTest {
         assertEquals(REGEX, tokens.get(3).type);
     }
 
+
+    @Test
+    void testLineContinuationAdvancesTheLine() {
+        assertEquals(1, tokenize("'a\\\nb' x").get(2).line);
+        assertEquals(1, tokenize("'a\\\u2028b' x").get(2).line);
+        assertEquals(1, tokenize("\"a\\\u2029b\" x").get(2).line);
+    }
+
 }

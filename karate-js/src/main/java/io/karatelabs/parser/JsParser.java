@@ -2449,7 +2449,7 @@ public class JsParser extends BaseParser {
                 // tagged template: prior postfix expression applied to the template literal
                 // shape: FN_TAGGED_TEMPLATE_EXPR -> [<callable>, LIT_TEMPLATE]
                 enter(NodeType.FN_TAGGED_TEMPLATE_EXPR);
-                lit_template();
+                lit_template(true);
                 exit(Shift.LEFT);
             } else if (enter(NodeType.REF_DOT_EXPR, T_REF_DOT_EXPR)) {
                 TokenType dotType = lastConsumed();
@@ -3182,6 +3182,10 @@ public class JsParser extends BaseParser {
     }
 
     private boolean lit_template() {
+        return lit_template(false);
+    }
+
+    private boolean lit_template(boolean tagged) {
         if (!enter(NodeType.LIT_TEMPLATE, BACKTICK)) {
             return false;
         }
@@ -3192,6 +3196,9 @@ public class JsParser extends BaseParser {
             }
             if (consumeIf(BACKTICK)) {
                 break;
+            }
+            if (peek() == T_STRING && !tagged && JsLexer.cookTemplate(peekToken().getText()) == null) {
+                error("invalid escape sequence in template literal");
             }
             if (!consumeIf(T_STRING)) {
                 if (consumeIf(DOLLAR_L_CURLY)) {

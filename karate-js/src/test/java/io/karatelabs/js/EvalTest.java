@@ -1946,6 +1946,14 @@ class EvalTest extends EvalBase {
     }
 
     @Test
+    void testValueOfReturningSymbolDoesNotConvert() {
+        String o = "var o = { valueOf() { return Symbol('s') }, toString: null }; ";
+        for (String expr : new String[]{"'' + o", "1 + o", "o - 1", "o < 1", "-o"}) {
+            assertEquals("TypeError", eval(o + "try { " + expr + "; 'none' } catch (e) { e.name }"), expr);
+        }
+    }
+
+    @Test
     void testDateToPrimitive() {
         // Date.prototype[@@toPrimitive] treats hint "default" as "string", so binary +
         // string-concatenates Dates instead of adding their timestamps. Spec §21.4.4.45.

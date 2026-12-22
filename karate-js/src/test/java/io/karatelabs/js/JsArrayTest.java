@@ -294,13 +294,13 @@ class JsArrayTest extends EvalBase {
         match(eval("[1, 2, 3, 4, 5].copyWithin(1, 2, 4)"), "[1, 3, 4, 4, 5]");
         match(eval("[1, 2, 3, 4, 5].copyWithin(-2, 0, 2)"), "[1, 2, 3, 1, 2]");
         // keys(), values(), entries() tests
-        match(eval("[1, 2, 3].keys()"), "[0, 1, 2]");
+        match(eval("[...[1, 2, 3].keys()]"), "[0, 1, 2]");
         // values() returns a spec Array Iterator object (next/value/done), not the raw list
         match(eval("[...[1, 2, 3].values()]"), "[1, 2, 3]");
         match(eval("[...[].values()]"), "[]");
         assertEquals(1, eval("[1, 2, 3].values().next().value"));
         assertEquals(true, eval("[].values().next().done"));
-        match(eval("[1, 2, 3].entries()"), "[[0, 1], [1, 2], [2, 3]]");
+        match(eval("[...[1, 2, 3].entries()]"), "[[0, 1], [1, 2], [2, 3]]");
         // Array.isArray() and Array.of() tests
         assertEquals(true, eval("Array.isArray([])"));
         assertEquals(true, eval("Array.isArray([1, 2, 3])"));
@@ -658,6 +658,76 @@ class JsArrayTest extends EvalBase {
         assertEquals("[1,2]", eval("JSON.stringify([2, 1].toSorted(function (a, b) { return { valueOf: function () { return a - b } } }))"));
         assertEquals("[2,1]", eval("JSON.stringify([2, 1].sort(function () { return undefined }))"));
         assertEquals("[2,1]", eval("JSON.stringify([2, 1].sort(function () { return 'x' }))"));
+    }
+
+    @Test
+    void testComparatorResultBigIntIsATypeError() {
+        assertEquals("TypeError", eval("try { [2, 1].sort(function () { return 1n }); 'none' } catch (e) { e.name }"));
+        assertEquals("TypeError", eval("try { [2, 1].toSorted(function () { return 1n }); 'none' } catch (e) { e.name }"));
+        assertEquals("TypeError", eval("try { [2, 1].sort(function () { return { valueOf() { return 1n } } }); 'none' } catch (e) { e.name }"));
+        assertEquals("TypeError", eval("try { [2, 1].toSorted(function () { return { toString() { return 1n }, valueOf: null } }); 'none' } catch (e) { e.name }"));
+        assertEquals("TypeError", eval("try { [2, 1].sort(function () { return Symbol() }); 'none' } catch (e) { e.name }"));
+        assertEquals("[2,1]", eval("var a = [2, 1]; try { a.sort(function () { return 1n }) } catch (e) {} JSON.stringify(a)"));
+        assertEquals("[3,2,1]", eval("var a = [3, 2, 1]; try { var n = 0; a.sort(function (x, y) { return n++ ? 1n : x - y }) } catch (e) {} JSON.stringify(a)"));
+    }
+
+    @Test
+    void testArrayIteratorsHaveNext() {
+        assertEquals(true, eval("var it = ['a', 'b'].keys(); var r = [it.next(), it.next(), it.next()];"
+                + " r[0].value === 0 && !r[0].done && r[1].value === 1 && r[2].done && r[2].value === undefined"));
+        assertEquals("[0,\"a\"]|[1,\"b\"]|true", eval("var it = ['a', 'b'].entries();"
+                + " [JSON.stringify(it.next().value), JSON.stringify(it.next().value), it.next().done].join('|')"));
+        assertEquals("a", eval("['a'].values().next().value"));
+        // live: an element appended before exhaustion is visited
+        assertEquals("[0,1,2]", eval("var a = [1, 2]; var out = []; for (var k of a.keys()) { if (k === 0) a.push(3); out.push(k) } JSON.stringify(out)"));
+        assertEquals("[[0,1],[1,2]]", eval("var a = [1]; var it = a.entries(); var e0 = it.next().value; a.push(2); JSON.stringify([e0, it.next().value])"));
+        // holes read as undefined
+        assertEquals(true, eval("var e = [...[1, , 3].entries()]; e.length === 3 && e[1][0] === 1 && e[1][1] === undefined"));
+        match(eval("[...[1, , 3].keys()]"), "[0, 1, 2]");
+        // for-of, spread, Array.from, destructuring
+        assertEquals("0a1b", eval("var s = ''; for (const [i, v] of ['a', 'b'].entries()) s += i + v; s"));
+        match(eval("Array.from(['x', 'y'].keys())"), "[0, 1]");
+        match(eval("Array.from(['x', 'y'].entries())"), "[[0, 'x'], [1, 'y']]");
+        assertEquals("0x1y", eval("var [[a, b], [c, d]] = ['x', 'y'].entries(); '' + a + b + c + d"));
+        assertEquals(1, eval("var [, second] = ['x', 'y'].keys(); second"));
+        assertEquals(true, eval("var it = [1].keys(); it[Symbol.iterator]() === it"));
+        // an exhausted iterator stays exhausted
+        assertEquals(true, eval("var a = []; var it = a.keys(); it.next(); a.push(1); it.next().done"));
+    }
+
+    @Test
+    void testArrayIteratorsReadTheReceiverOnEachStep() {
+        assertEquals("[[0,null],[1,2]]", eval("var a = [null]; a.tag = true; var it = a.entries(); a.push(2); JSON.stringify([...it])"));
+        assertEquals("[null,2]", eval("var a = [null]; a.tag = true; var it = a.values(); a.push(2); JSON.stringify([...it])"));
+        assertEquals("[0,1]", eval("var a = [null]; a.tag = true; var it = a.keys(); a.push(2); JSON.stringify([...it])"));
+        assertEquals("[[0,\"a\"],[1,\"b\"]]", eval("var o = { length: 1, 0: 'a' }; var it = Array.prototype.entries.call(o);"
+                + " o[1] = 'b'; o.length = 2; JSON.stringify([...it])"));
+        // keys() never reads an element; entries() reads it when the step is taken
+        assertEquals(0, eval("var n = 0; var a = [1]; Object.defineProperty(a, '0', { get() { n++; return 1 } }); [...a.keys()]; n"));
+        assertEquals("0,1", eval("var n = 0; var a = [1]; Object.defineProperty(a, '0', { get() { return n++ } }); var it = a.entries();"
+                + " var before = n; it.next(); before + ',' + n"));
+    }
+
+    @Test
+    void testArrayIteratorsReadInheritedIndicesAtHoles() {
+        assertEquals(7, eval("Array.prototype[0] = 7; try { [,].entries().next().value[1] } finally { delete Array.prototype[0] }"));
+        assertEquals(7, eval("Array.prototype[0] = 7; try { [,].values().next().value } finally { delete Array.prototype[0] }"));
+        assertEquals(true, eval("Array.prototype[0] = 7; try { [null].values().next().value === null } finally { delete Array.prototype[0] }"));
+        assertEquals(false, eval("0 in Array.prototype"));
+    }
+
+    @Test
+    void testOwnNullElementIgnoresUnrelatedNamedProperties() {
+        assertEquals(true, eval("Array.prototype[0] = 7; try { var a = [null]; a.tag = true; a.pop() === null }"
+                + " finally { delete Array.prototype[0] }"));
+        assertEquals(true, eval("Array.prototype[0] = 7; try { var a = [null, 1]; a.tag = true; a.reverse()[1] === null }"
+                + " finally { delete Array.prototype[0] }"));
+        // an accessor at the index still dispatches; a hole still reads through to the prototype
+        assertEquals(5, eval("Array.prototype[0] = 7; try { var a = [null]; Object.defineProperty(a, '0', { get() { return 5 }, configurable: true }); a.pop() }"
+                + " finally { delete Array.prototype[0] }"));
+        assertEquals(7, eval("Array.prototype[0] = 7; try { var a = [, 1]; a.tag = true; a.shift() }"
+                + " finally { delete Array.prototype[0] }"));
+        assertEquals(false, eval("0 in Array.prototype"));
     }
 
     @Test

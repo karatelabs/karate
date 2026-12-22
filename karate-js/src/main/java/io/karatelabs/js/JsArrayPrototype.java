@@ -23,6 +23,7 @@
  */
 package io.karatelabs.js;
 
+import java.math.BigInteger;
 import java.util.*;
 
 /**
@@ -141,7 +142,7 @@ class JsArrayPrototype extends Prototype {
         // Spec: Array.prototype.* are intentionally generic — they treat `this` as an
         // array-like object with a `.length` and indexed properties. Snapshot 0..len-1
         // for the read-only / new-array-returning methods (slice / concat / flat /
-        // join / at / keys / values / entries / withMethod / group). Mutating
+        // join / at / withMethod / group). Mutating
         // methods (push / pop / shift / unshift / sort / splice / reverse / fill /
         // copyWithin) bypass this and dispatch per-index through specGet / specSet /
         // specDelete on the receiver so writes propagate back to a non-array
@@ -233,11 +234,12 @@ class JsArrayPrototype extends Prototype {
      * Java null for a JS null value too, so a present property keeps it.
      */
     private static Object specGet(ObjectLike target, String name, CoreContext ctx) {
-        if (target.getClass() == JsArray.class && !((JsArray) target).hasAnyDescriptor()) {
+        if (target.getClass() == JsArray.class) {
             // an own null element reads as absent through getMember and would expose an inherited index
-            List<Object> list = ((JsArray) target).list;
+            JsArray array = (JsArray) target;
             int index = JsArray.parseIndex(name);
-            if (index >= 0 && index < list.size() && list.get(index) == null) return null;
+            if (index >= 0 && index < array.list.size() && array.list.get(index) == null
+                    && !array.hasIndexedDescriptor(index)) return null;
         }
         Object v = target.getMember(name, target, ctx);
         if (v != null) return v;
@@ -1018,8 +1020,13 @@ class JsArrayPrototype extends Prototype {
                 if (cc != null && cc.isError()) return 0; // a call already threw: no further calls
                 Object r = Interpreter.call(comparator, context, new Object[]{a, b});
                 if (cc != null && cc.isError()) return 0;
-                double d = (r instanceof Number n ? n : Terms.toNumberCoerce(r, cc)).doubleValue();
+                Object prim = r instanceof Number ? r : Terms.toPrimitive(r, "number", cc);
                 if (cc != null && cc.isError()) return 0;
+                if (prim instanceof BigInteger || prim instanceof JsSymbol) {
+                    String type = prim instanceof JsSymbol ? "Symbol" : "BigInt";
+                    throw JsErrorException.typeError("Cannot convert a " + type + " to a number");
+                }
+                double d = Terms.objectToNumber(prim).doubleValue();
                 return d < 0 ? -1 : (d > 0 ? 1 : 0); // NaN is 0
             }
             String sa = Terms.toStringCoerce(a, cc);
@@ -1527,32 +1534,60 @@ class JsArrayPrototype extends Prototype {
     }
 
     private Object keys(Context context, Object[] args) {
-        List<Object> thisArray = rawList(context);
-        List<Object> result = new ArrayList<>();
-        int size = thisArray.size();
-        for (int i = 0; i < size; i++) {
-            result.add(i);
-        }
-        return result;
+        return IterUtils.toIteratorObject(arrayIterator(context, IterationKind.KEYS));
     }
 
     private Object values(Context context, Object[] args) {
         // Spec §23.1.3.36: returns an Array Iterator object (next/value/done),
         // not the raw backing list — so `arr.values().next()` works.
-        return IterUtils.toIteratorObject(IterUtils.listIterator(rawList(context)));
+        return IterUtils.toIteratorObject(arrayIterator(context, IterationKind.VALUES));
     }
 
     private Object entries(Context context, Object[] args) {
-        List<Object> thisArray = rawList(context);
-        List<Object> result = new ArrayList<>();
-        int size = thisArray.size();
-        for (int i = 0; i < size; i++) {
-            List<Object> entry = new ArrayList<>();
-            entry.add(i);
-            entry.add(thisArray.get(i));
-            result.add(entry);
-        }
-        return result;
+        return IterUtils.toIteratorObject(arrayIterator(context, IterationKind.ENTRIES));
+    }
+
+    private enum IterationKind {KEYS, VALUES, ENTRIES}
+
+    /** %ArrayIteratorPrototype%.next (§23.1.5.2.1): each step re-reads the receiver's
+     *  length and, unless only keys are asked for, Gets the element. */
+    private static JsIterator arrayIterator(Context context, IterationKind kind) {
+        ObjectLike target = toReceiver(context.getThisObject());
+        CoreContext cc = context instanceof CoreContext cx ? cx : null;
+        return new JsIterator() {
+            int i = 0;
+            boolean done;
+            boolean lengthRead; // hasNext() then next() read the length once per step
+
+            @Override
+            public boolean hasNext() {
+                if (!done && !lengthRead) {
+                    done = i >= lengthOf(target, cc);
+                    lengthRead = !done;
+                }
+                return !done;
+            }
+
+            @Override
+            public Object next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                lengthRead = false;
+                int index = i++;
+                if (kind == IterationKind.KEYS) {
+                    return index;
+                }
+                Object value = specGet(target, String.valueOf(index), cc);
+                if (kind == IterationKind.VALUES) {
+                    return value;
+                }
+                List<Object> pair = new ArrayList<>(2);
+                pair.add(index);
+                pair.add(value);
+                return new JsArray(pair);
+            }
+        };
     }
 
     private Object findLast(Context context, Object[] args) {

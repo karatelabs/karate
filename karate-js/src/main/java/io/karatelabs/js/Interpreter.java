@@ -918,19 +918,26 @@ class Interpreter {
         List<Object> substitutions = new ArrayList<>();
         StringBuilder cookedAccum = new StringBuilder();
         StringBuilder rawAccum = new StringBuilder();
+        boolean invalidEscape = false; // the segment's cooked string is undefined
         for (int i = 0, n = tpl.size(); i < n; i++) {
             Node child = tpl.get(i);
             if (child.isToken()) {
                 TokenType tt = child.token.type;
                 if (tt == T_STRING) {
                     String text = child.token.getText();
-                    rawAccum.append(text);
-                    cookedAccum.append(unescapeString(text));
+                    rawAccum.append(JsLexer.templateRaw(text));
+                    String cookedText = JsLexer.cookTemplate(text);
+                    if (cookedText == null) {
+                        invalidEscape = true;
+                    } else {
+                        cookedAccum.append(cookedText);
+                    }
                 } else if (tt == DOLLAR_L_CURLY) {
-                    cooked.add(cookedAccum.toString());
+                    cooked.add(invalidEscape ? Terms.UNDEFINED : cookedAccum.toString());
                     raw.add(rawAccum.toString());
                     cookedAccum.setLength(0);
                     rawAccum.setLength(0);
+                    invalidEscape = false;
                 }
                 // BACKTICK, R_CURLY: ignore
             } else if (child.type == NodeType.EXPR) {
@@ -942,7 +949,7 @@ class Interpreter {
             }
         }
         // Final trailing segment (always present, possibly empty)
-        cooked.add(cookedAccum.toString());
+        cooked.add(invalidEscape ? Terms.UNDEFINED : cookedAccum.toString());
         raw.add(rawAccum.toString());
         cooked.putMember("raw", raw);
 
@@ -2500,7 +2507,7 @@ class Interpreter {
             }
             Node child = node.get(i);
             if (child.token.type == T_STRING) {
-                sb.append(unescapeString(child.token.getText()));
+                sb.append(JsLexer.cookTemplate(child.token.getText()));
             } else if (child.type == NodeType.EXPR) {
                 Object value = eval(child, context);
                 if (context.isStopped()) {
@@ -2510,16 +2517,6 @@ class Interpreter {
             }
         }
         return sb.toString();
-    }
-
-    /**
-     * Converts escape sequences in a string to their actual characters (standard JS behavior).
-     * Handles: backslash-n, backslash-r, backslash-t, backslash-backslash, backslash-quote, etc.
-     */
-    private static String unescapeString(String s) {
-        // body lives in the parser layer so JsParser.isProtoKeyText can compare
-        // a string key's StringValue (escaped __proto__ spellings count, B.3.1)
-        return JsLexer.unescapeStringLiteral(s);
     }
 
     private static Object evalLitExpr(Node node, CoreContext context) {

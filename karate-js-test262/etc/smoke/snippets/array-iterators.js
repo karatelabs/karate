@@ -1,0 +1,11 @@
+const it = ['a', 'b'].entries();
+const first = it.next();
+if (first.done || first.value[0] !== 0 || first.value[1] !== 'a') throw new Error('entries().next()');
+if (it.next().value[1] !== 'b' || !it.next().done) throw new Error('entries exhausts');
+const k = [5, 6].keys();
+if (k.next().value !== 0 || k.next().value !== 1 || !k.next().done) throw new Error('keys().next()');
+let s = '';
+for (const [i, v] of ['x', 'y'].entries()) s += i + v;
+if (s !== '0x1y') throw new Error('for-of entries: ' + s);
+if (JSON.stringify(Array.from(['x', 'y'].keys())) !== '[0,1]') throw new Error('Array.from keys');
+if (JSON.stringify([...[1, , 3].entries()]) !== '[[0,1],[1,null],[2,3]]') throw new Error('holes read as undefined');

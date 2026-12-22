@@ -251,7 +251,7 @@ pass at the session's `run-baseline-lang`, 0 PASS→FAIL regressions at
 every step — and `run-doneprint-bi` — 10050 pass / 3140 fail / 10324
 skip, the first built-ins baseline with generators and `flags: [async]`
 live; plus the idiomatic-JS smoke battery at
-[Real-world smoke battery](#real-world-smoke-battery), **75/75** as of
+[Real-world smoke battery](#real-world-smoke-battery), **77/77** as of
 2026-12-22 — that
 battery's `typeof Symbol('a')` snippet passes; it is not a statement about
 Symbol conformance, which stays parked).
@@ -649,11 +649,6 @@ early-error validation) is advanced-pattern territory.
 
 Picked off opportunistically when nearby — not session-sized on their own.
 
-- **`Array.prototype.keys()` / `entries()` return raw `List`** — same class
-  of bug `values()` had (now fixed via
-  `IterUtils.toIteratorObject(listIterator(...))`); lower-value since
-  `arr.keys().next()` is rare. Apply the same fix when a workload surfaces it.
-
 - **`.length` / `.name` rollout to remaining prototypes** —
   `JsBuiltinMethod` infra in place; most residual `name.js` fails are
   Symbol-gated.
@@ -877,6 +872,33 @@ Observably non-spec; pick up when the owning slice surfaces them.
 - **`JsGlobalThis` two-store reads** — data in `BindingsStore`,
   accessors in `JsObject.props`. Extend `BindingSlot` with accessor
   side-table OR commit to a unified two-store contract. ~2 h.
+- **Legacy octal string escapes in strict code.** String literals decode
+  escapes per §12.9.4 (a NonEscapeCharacter drops its backslash, line
+  continuations, `\x`/`\u` malformed → SyntaxError; templates cook / raw per
+  §13.2.8.6 with CR/CRLF → LF and a tagged template's invalid escape cooking to
+  `undefined`). `\1`–`\7` and `\0` before a digit decode as Annex B
+  LegacyOctalEscapeSequence and `\8`/`\9` as the digit, in strict code too —
+  strict mode should reject them (`JsParser.checkStrictEarlyErrors` covers
+  numeric legacy octals only). `statements/with/12.10.1-10-s.js` turned FAIL
+  with this change: it passed only because the old lexer kept the backslashes
+  of its line continuations and the eval'd source failed to parse; the real
+  gap is that `eval` is always indirect, so it does not inherit the caller's
+  strictness (`ContextRoot` `eval`; the `eval-code/direct/**` slice is skipped).
+- **OrdinaryToPrimitive skips a Symbol result.** `Terms.ordinaryToPrimitive`
+  treats a Symbol from `valueOf` / `toString` as an object and tries the next
+  method, so `[2,1].sort(() => ({ valueOf() { return Symbol() }, toString() {
+  return 1 } }))` sorts instead of throwing TypeError. Accepting it there needs
+  every consumer (`+`, arithmetic, relational, template interpolation, bitwise,
+  `Number()`, `concat`, `join`, `Math.*`, …) to reject a Symbol after
+  ToPrimitive the way it does a direct Symbol operand; today most turn it into
+  NaN or `String.valueOf`. The comparator throws for a direct BigInt / Symbol
+  result only. Separately, string conversion of an object with no usable
+  `toString` / `valueOf` (`` `${o}` ``, `String(o)`) yields `[object Object]`
+  instead of TypeError.
+- **Lenient string literals.** An unterminated string literal, and a raw line
+  terminator inside one, are accepted (`JsLexer.scanSingleString` /
+  `scanDoubleString`); both are SyntaxErrors per §12.9.4. Tightening them
+  is a compatibility decision for embedders, not a lexer fix.
 - **`(0, fn)()` indirect-call `this`-binding** — comma should drop
   reference base (→ `this = undefined`); today falls through to
   globalThis. Audit `evalCallExpr` for the parenthesized-comma case.
@@ -1230,7 +1252,7 @@ lookups (one test, one symbol) — run those inline.
 
 ### Real-world smoke battery
 
-A 75-snippet battery of idiomatic modern JS (the constructs LLMs actually
+A 77-snippet battery of idiomatic modern JS (the constructs LLMs actually
 emit: arrows, destructuring, spread, optional chaining, classes, async,
 generators, regex named groups, …), each snippet self-checking and throwing
 on a wrong result. Lives in [`etc/smoke/`](etc/smoke/) — `Smoke.java` evals
