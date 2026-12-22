@@ -71,10 +71,56 @@ class JsNumberPrototype extends Prototype {
                 if (d == Math.floor(d) && !Double.isInfinite(d)) {
                     return Long.toString((long) d, radix);
                 }
-                return Double.toString(d);
+                if (Double.isNaN(d) || Double.isInfinite(d)) {
+                    return Terms.numberToString(n);
+                }
+                return fractionToString(d, radix);
             }
         }
         return Terms.numberToString(n);
+    }
+
+    // Non-integer Number::toString(radix) — V8's DoubleToRadixCString. Fraction
+    // digits are emitted until the remainder falls below half the gap to the
+    // next double (delta), so the result is the shortest string that reads back
+    // to the same value, rounding half-to-even on the last digit. A non-integer
+    // double is below 2^52, so the integer part fits a long.
+    private static String fractionToString(double value, int radix) {
+        boolean negative = value < 0;
+        if (negative) value = -value;
+        double integer = Math.floor(value);
+        double fraction = value - integer;
+        double delta = Math.max(0.5 * (Math.nextUp(value) - value), Double.MIN_VALUE);
+        StringBuilder digits = new StringBuilder();
+        if (fraction >= delta) {
+            do {
+                fraction *= radix;
+                delta *= radix;
+                int digit = (int) fraction;
+                digits.append(Character.forDigit(digit, radix));
+                fraction -= digit;
+                if ((fraction > 0.5 || (fraction == 0.5 && (digit & 1) != 0)) && fraction + delta > 1) {
+                    // round up, carrying through trailing radix-1 digits
+                    while (true) {
+                        int last = digits.length() - 1;
+                        if (last < 0) {
+                            integer += 1;
+                            break;
+                        }
+                        int d = Character.digit(digits.charAt(last), radix);
+                        digits.setLength(last);
+                        if (d + 1 < radix) {
+                            digits.append(Character.forDigit(d + 1, radix));
+                            break;
+                        }
+                    }
+                    break;
+                }
+            } while (fraction >= delta);
+        }
+        String result = Long.toString((long) integer, radix);
+        if (!digits.isEmpty()) result += "." + digits;
+        return negative ? "-" + result : result;
     }
 
     /**

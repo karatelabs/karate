@@ -229,11 +229,19 @@ class JsArrayPrototype extends Prototype {
      * {@link ObjectLike#getMember(String, Object, CoreContext)} so accessor
      * descriptors installed anywhere in the chain dispatch with the right
      * {@code this}. Returns {@link Terms#UNDEFINED} when the chain bottoms
-     * out so callers don't have to null-coalesce.
+     * out so callers don't have to null-coalesce; {@code getMember} answers
+     * Java null for a JS null value too, so a present property keeps it.
      */
     private static Object specGet(ObjectLike target, String name, CoreContext ctx) {
+        if (target.getClass() == JsArray.class && !((JsArray) target).hasAnyDescriptor()) {
+            // an own null element reads as absent through getMember and would expose an inherited index
+            List<Object> list = ((JsArray) target).list;
+            int index = JsArray.parseIndex(name);
+            if (index >= 0 && index < list.size() && list.get(index) == null) return null;
+        }
         Object v = target.getMember(name, target, ctx);
-        return v == null ? Terms.UNDEFINED : v;
+        if (v != null) return v;
+        return hasPropertyChain(target, name) ? null : Terms.UNDEFINED;
     }
 
     /**
@@ -427,7 +435,7 @@ class JsArrayPrototype extends Prototype {
 
     /** An optional index argument that was given: an explicit undefined is the default, as if omitted. */
     private static boolean hasArg(Object[] args, int i) {
-        return args.length > i && args[i] != null && args[i] != Terms.UNDEFINED;
+        return args.length > i && args[i] != Terms.UNDEFINED;
     }
 
     /** {@link #lengthOf} clamps a huge claimed length to Integer.MAX_VALUE;
@@ -593,7 +601,7 @@ class JsArrayPrototype extends Prototype {
         StringBuilder sb = new StringBuilder();
         CoreContext cc = context instanceof CoreContext core ? core : null;
         String delimiter = ",";
-        if (args.length > 0 && args[0] != null && args[0] != Terms.UNDEFINED) {
+        if (args.length > 0 && args[0] != Terms.UNDEFINED) {
             delimiter = Terms.toStringCoerce(args[0], cc);
         }
         // Spec §23.1.3.18: walks 0..length-1 reading each via [[Get]]; holes
@@ -988,6 +996,63 @@ class JsArrayPrototype extends Prototype {
         }
     }
 
+    /**
+     * Spec SortCompare (§23.1.3.30.2) under a stable merge sort. A comparator
+     * may be inconsistent (random, or never answering 0); the spec leaves the
+     * order implementation-defined but the sort must still complete, which
+     * {@code List.sort} does not guarantee — TimSort throws on a detected
+     * contract violation. Returns false, leaving {@code items} unsorted, when
+     * the comparator (or the ToNumber of its result) threw.
+     */
+    private static boolean sortItems(List<Object> items, Object[] args, Context context) {
+        CoreContext cc = context instanceof CoreContext cx ? cx : null;
+        JsCallable comparator = (args.length > 0 && args[0] instanceof JsCallable jc) ? jc : null;
+        Comparator<Object> cmp = (a, b) -> {
+            // undefined sorts last; both undefined → 0
+            boolean aUndef = a == Terms.UNDEFINED;
+            boolean bUndef = b == Terms.UNDEFINED;
+            if (aUndef && bUndef) return 0;
+            if (aUndef) return 1;
+            if (bUndef) return -1;
+            if (comparator != null) {
+                if (cc != null && cc.isError()) return 0; // a call already threw: no further calls
+                Object r = Interpreter.call(comparator, context, new Object[]{a, b});
+                if (cc != null && cc.isError()) return 0;
+                double d = (r instanceof Number n ? n : Terms.toNumberCoerce(r, cc)).doubleValue();
+                if (cc != null && cc.isError()) return 0;
+                return d < 0 ? -1 : (d > 0 ? 1 : 0); // NaN is 0
+            }
+            String sa = Terms.toStringCoerce(a, cc);
+            String sb = Terms.toStringCoerce(b, cc);
+            return sa.compareTo(sb);
+        };
+        int n = items.size();
+        if (n < 2) return true;
+        Object[] a = items.toArray();
+        mergeSort(a, new Object[n], 0, n, cmp);
+        if (cc != null && cc.isError()) return false;
+        for (int i = 0; i < n; i++) {
+            items.set(i, a[i]);
+        }
+        return true;
+    }
+
+    private static void mergeSort(Object[] a, Object[] tmp, int from, int to, Comparator<Object> cmp) {
+        if (to - from < 2) return;
+        int mid = (from + to) >>> 1;
+        mergeSort(a, tmp, from, mid, cmp);
+        mergeSort(a, tmp, mid, to, cmp);
+        if (cmp.compare(a[mid - 1], a[mid]) <= 0) return; // runs already in order
+        System.arraycopy(a, from, tmp, from, to - from);
+        int i = from, j = mid, k = from;
+        while (i < mid && j < to) {
+            // ties take the left item: keeps equal items in input order
+            a[k++] = cmp.compare(tmp[i], tmp[j]) <= 0 ? tmp[i++] : tmp[j++];
+        }
+        while (i < mid) a[k++] = tmp[i++];
+        while (j < to) a[k++] = tmp[j++];
+    }
+
     private Object sort(Context context, Object[] args) {
         requireComparator(args);
         // Spec §23.1.3.30 Array.prototype.sort:
@@ -1016,27 +1081,7 @@ class JsArrayPrototype extends Prototype {
                 items.add(specGet(target, key, cc));
             }
         }
-        JsCallable comparator = (args.length > 0 && args[0] instanceof JsCallable jc) ? jc : null;
-        items.sort((a, b) -> {
-            // Spec SortCompare: undefined sorts last. Both undefined → 0.
-            boolean aUndef = a == null || a == Terms.UNDEFINED;
-            boolean bUndef = b == null || b == Terms.UNDEFINED;
-            if (aUndef && bUndef) return 0;
-            if (aUndef) return 1;
-            if (bUndef) return -1;
-            if (comparator != null) {
-                Object r = Interpreter.call(comparator, context, new Object[]{a, b});
-                if (r instanceof Number n) {
-                    double d = n.doubleValue();
-                    if (Double.isNaN(d)) return 0;
-                    return d < 0 ? -1 : (d > 0 ? 1 : 0);
-                }
-                return 0;
-            }
-            String sa = Terms.toStringCoerce(a, cc);
-            String sb = Terms.toStringCoerce(b, cc);
-            return sa.compareTo(sb);
-        });
+        if (!sortItems(items, args, context)) return Terms.UNDEFINED;
         for (int k = 0; k < items.size(); k++) {
             specSet(target, String.valueOf(k), items.get(k), cc);
         }
@@ -1199,26 +1244,7 @@ class JsArrayPrototype extends Prototype {
         for (int k = 0; k < len; k++) {
             items.add(specGet(target, String.valueOf(k), cc));
         }
-        JsCallable comparator = (args.length > 0 && args[0] instanceof JsCallable jc) ? jc : null;
-        items.sort((a, b) -> {
-            boolean aUndef = a == null || a == Terms.UNDEFINED;
-            boolean bUndef = b == null || b == Terms.UNDEFINED;
-            if (aUndef && bUndef) return 0;
-            if (aUndef) return 1;
-            if (bUndef) return -1;
-            if (comparator != null) {
-                Object r = Interpreter.call(comparator, context, new Object[]{a, b});
-                if (r instanceof Number n) {
-                    double d = n.doubleValue();
-                    if (Double.isNaN(d)) return 0;
-                    return d < 0 ? -1 : (d > 0 ? 1 : 0);
-                }
-                return 0;
-            }
-            String sa = Terms.toStringCoerce(a, cc);
-            String sb = Terms.toStringCoerce(b, cc);
-            return sa.compareTo(sb);
-        });
+        if (!sortItems(items, args, context)) return Terms.UNDEFINED;
         return new JsArray(items);
     }
 
@@ -1369,7 +1395,7 @@ class JsArrayPrototype extends Prototype {
         int len = target == null ? 0 : lengthOf(target, cc);
         if (len == 0) return -1;
         int fromIndex = len - 1;
-        if (args.length > 1 && args[1] != null) {
+        if (args.length > 1) {
             // unlike the other index arguments, an explicit undefined is 0 here (step 4)
             fromIndex = argInt(args[1], context);
             if (fromIndex < 0) fromIndex = len + fromIndex;

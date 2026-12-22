@@ -214,4 +214,22 @@ class JsNumberTest extends EvalBase {
         assertEquals(Double.NaN, eval("parseInt('0x')"));
     }
 
+    @Test
+    void testToStringRadixWithFraction() {
+        assertEquals("c.8", eval("(12.5).toString(16)"));
+        assertEquals("0.1", eval("(0.5).toString(2)"));
+        assertEquals("-ff.8", eval("(-255.5).toString(16)"));
+        assertEquals("0.0001100110011001100110011001100110011001100110011001101", eval("(0.1).toString(2)"));
+        assertEquals("ff", eval("(255).toString(16)"));
+        assertEquals("12.5", eval("(12.5).toString(10)"));
+        assertEquals("NaN", eval("NaN.toString(2)"));
+        assertEquals("-Infinity", eval("(-Infinity).toString(2)"));
+    }
+
+    @Test
+    void testToStringRadixMatchesNode() {
+        assertEquals("0.weeeeeeeee9", eval("(0.9).toString(36)"));
+        assertEquals("0.0022002200220022002200220022002201", eval("(0.1).toString(3)"));
+    }
+
 }

@@ -592,4 +592,85 @@ class JsArrayTest extends EvalBase {
                 eval("try { [2, 1].sort(1) } catch (e) { e.name + ': ' + e.message }"));
     }
 
+    @Test
+    void testSortToleratesAnInconsistentComparator() {
+        // Java's TimSort throws "Comparison method violates its general contract!" for these
+        assertEquals(true, eval("var a = [];\n"
+                + "for (var i = 0; i < 1000; i++) a.push({ x: (i * 2 * 7919) % 50 });\n"
+                + "a.sort(function (p, q) { return p.x > q.x ? 1 : -1 });\n"
+                + "var ok = true; for (var i = 1; i < a.length; i++) if (a[i - 1].x > a[i].x) ok = false;\n"
+                + "ok"));
+        assertEquals(1000, eval("var a = [];\n"
+                + "for (var i = 0; i < 1000; i++) a.push(i);\n"
+                + "var seed = 4;\n"
+                + "a.sort(function () { seed = (seed * 16807) % 2147483647; return seed % 3 - 1 });\n"
+                + "seed = 4;\n"
+                + "a.toSorted(function () { seed = (seed * 16807) % 2147483647; return seed % 3 - 1 }).length"));
+        // stable: equal keys keep their input order
+        assertEquals(true, eval("var a = [];\n"
+                + "for (var i = 0; i < 100; i++) a.push({ k: i % 3, i: i });\n"
+                + "a.sort(function (p, q) { return p.k - q.k });\n"
+                + "var ok = true; for (var i = 1; i < a.length; i++)"
+                + " if (a[i - 1].k === a[i].k && a[i - 1].i > a[i].i) ok = false;\n"
+                + "ok"));
+    }
+
+    @Test
+    void testNullElementsAreNotUndefined() {
+        assertEquals("[1,null]", eval("JSON.stringify([null, 1].reverse())"));
+        assertEquals("[1,null]", eval("JSON.stringify([null, 1].toReversed())"));
+        // null sorts as the string "null"; undefined sorts last; holes go after undefined
+        assertEquals("[1,3,null,\"z\",null]", eval("JSON.stringify([3, 'z', null, 1, undefined].sort())"));
+        assertEquals(true, eval("var a = [3, null, undefined, 1].sort(); a[2] === null && a[3] === undefined"));
+        assertEquals(true, eval("var a = [3, null, undefined, 1].toSorted(); a[2] === null && a[3] === undefined"));
+        assertEquals(true, eval("var a = [null, , 1].sort(); a.length === 3 && a[0] === 1 && a[1] === null && !(2 in a)"));
+        assertEquals(true, eval("[null, 1].shift() === null"));
+        assertEquals(true, eval("[1, null].pop() === null"));
+        assertEquals(true, eval("var a = [null, 2, 3]; a.splice(0, 1)[0] === null"));
+        assertEquals(true, eval("var a = [1, null, 3]; a.splice(0, 1); a[0] === null"));
+        assertEquals(true, eval("var a = [1, null]; a.copyWithin(0, 1); a[0] === null"));
+        // holes stay holes, undefined stays undefined
+        assertEquals(true, eval("var a = [, 1].reverse(); a[0] === 1 && !(1 in a)"));
+        assertEquals(true, eval("var a = [undefined, 1].reverse(); a[1] === undefined && (1 in a)"));
+    }
+
+    @Test
+    void testNullIndexArgumentIsZeroNotMissing() {
+        assertEquals("1null2", eval("[1, 2].join(null)"));
+        assertEquals("1,2", eval("[1, 2].join(undefined)"));
+        assertEquals("[1,2]", eval("JSON.stringify([1, 2].fill(0, 0, null))"));
+        assertEquals("[0,0]", eval("JSON.stringify([1, 2].fill(0, 0, undefined))"));
+        assertEquals("[]", eval("JSON.stringify([1, 2].slice(0, null))"));
+        assertEquals("[1,2]", eval("JSON.stringify([1, 2].slice(0, undefined))"));
+        assertEquals("[1,2,3]", eval("JSON.stringify([1, 2, 3].copyWithin(0, 1, null))"));
+    }
+
+    @Test
+    void testSortStopsWhenTheComparatorThrows() {
+        assertEquals(9, eval("var a = [2, 1]; try { a.sort(function () { a[0] = 9; throw Error() }) } catch (e) {} a[0]"));
+        assertEquals("Error: boom", eval("try { [2, 1].toSorted(function () { throw new Error('boom') }) } catch (e) { String(e) }"));
+        assertEquals(1, eval("var n = 0; try { [3, 2, 1].sort(function () { n++; throw Error() }) } catch (e) {} n"));
+    }
+
+    @Test
+    void testComparatorResultGoesThroughToNumber() {
+        assertEquals("[1,2]", eval("JSON.stringify([2, 1].sort(function (a, b) { return String(a - b) }))"));
+        assertEquals("[1,2]", eval("JSON.stringify([2, 1].toSorted(function (a, b) { return { valueOf: function () { return a - b } } }))"));
+        assertEquals("[2,1]", eval("JSON.stringify([2, 1].sort(function () { return undefined }))"));
+        assertEquals("[2,1]", eval("JSON.stringify([2, 1].sort(function () { return 'x' }))"));
+    }
+
+    @Test
+    void testLastIndexOfNullFromIndexIsZero() {
+        assertEquals(0, eval("[1, 1].lastIndexOf(1, null)"));
+        assertEquals(1, eval("[1, 1].lastIndexOf(1)"));
+        assertEquals(0, eval("[1, 1].lastIndexOf(1, undefined)"));
+    }
+
+    @Test
+    void testOwnNullElementShadowsAnInheritedIndex() {
+        assertEquals(true, eval("Array.prototype[0] = 7; var r = [null].pop(); delete Array.prototype[0]; r === null"));
+        assertEquals(true, eval("Array.prototype[0] = 7; var r = [null, 1].reverse()[1]; delete Array.prototype[0]; r === null"));
+    }
+
 }

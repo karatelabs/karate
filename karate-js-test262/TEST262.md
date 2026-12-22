@@ -236,7 +236,7 @@ streams to be tailed.**
    to see `Tests run: ...` and any failures. Use `-q` to suppress
    compile chatter when you don't need it.
 
-7. **`etc/expectations.yaml` is 175 lines** — fine to `Read` whole when
+7. **`etc/expectations.yaml` is 204 lines** — fine to `Read` whole when
    editing the skip list. Long-form files in `target/test262/run-*/`
    are not — query them.
 
@@ -251,7 +251,8 @@ pass at the session's `run-baseline-lang`, 0 PASS→FAIL regressions at
 every step — and `run-doneprint-bi` — 10050 pass / 3140 fail / 10324
 skip, the first built-ins baseline with generators and `flags: [async]`
 live; plus the idiomatic-JS smoke battery at
-[Real-world smoke battery](#real-world-smoke-battery), **64/64** — that
+[Real-world smoke battery](#real-world-smoke-battery), **75/75** as of
+2026-12-22 — that
 battery's `typeof Symbol('a')` snippet passes; it is not a statement about
 Symbol conformance, which stays parked).
 The ES2015–ES2022 core an LLM leans on hardest — arrows, destructuring in
@@ -597,9 +598,12 @@ fresh numbers. The *shape* of what's solid vs. gapped is the durable part:
   Other residual fails are spec-corner arg-validation, descriptor-attribute
   edges, and Symbol gates — not core method behavior. Object had **zero**
   Java-leak rows.
-- **String, Array — solid on the common path.** `split`/`replace`/`slice`/
+- **String, Array — solid on the common path.** `split`/`replace`/
+  `replaceAll` (string or regex pattern, `$` substitution patterns)/`slice`/
   `substring`/`indexOf`/`includes`/`trim`/`pad`/case and `push`/`map`/
-  `filter`/`reduce`/`slice`/`concat`/`find`/`sort`/`from`/spread all work.
+  `filter`/`reduce`/`slice`/`concat`/`find`/`sort` (stable, any comparator)/
+  `from`/spread all work, and `null` elements stay `null` through the
+  reordering methods.
   The low raw pass-% is dominated by strict coercion-error semantics and
   Symbol/feature gates, *not* everyday breakage. Caveat: `Array` at
   near-2³² lengths still leaks Java errors (`Index out of bounds` /
@@ -608,9 +612,11 @@ fresh numbers. The *shape* of what's solid vs. gapped is the durable part:
   `test`/`exec`/`match`/`split`/`search`, string and function replacers
   (incl. `/g`, which fires the function per match), `g`/`i`/`m` flags, and
   **named-group capture** (`m.groups.name`, `$<name>` substitution, the
-  function-replacer `groups` arg) all work — Java `Pattern` is the
+  function-replacer `groups` arg; names with `_`, `$` or non-ASCII letters
+  compile under Java-safe aliases) all work — Java `Pattern` is the
   backend. Remaining gaps: lookbehind, unicode property escapes, `/v` flag,
-  group-name early-error validation; plus null-arg Java leaks in
+  group names spelled with `\u` escapes, parse-time group-name early
+  errors; plus null-arg Java leaks in
   `exec`/`test` and one catastrophic-backtracking timeout (P2). The
   `Symbol.{replace,match,matchAll,split,search}` *protocol* fails are
   conformance-only — the everyday `str.replace(re, fn)` path does not
@@ -630,7 +636,7 @@ early-error validation) is advanced-pattern territory.
 | `test/language/expressions/compound-assignment` | Strict-mode ReferenceError on undeclared LHS now fires under in-body `"use strict"` (the `onlyStrict`-flagged variants stay SKIP until the runner runs a strict pass). Corrected 2026-08-16: the `A5.*_T2/T3` family is **not** an Annex-B non-identifier-LHS issue — all 44 FAILs here (and ~90 suite-wide, incl. prefix/postfix inc/dec and `identifier-resolution`) were the **`with` statement**, now implemented (`WithContext`, JS_ENGINE.md § Lexical bindings); the `statements/with/` slice runs, its residue is `this` for a call resolved through the object and the `@@unscopables` get-count probes. |
 | `test/language/statements/{try,for,switch}` | Control-flow tail; abrupt-completion and empty-`for`-header semantics handle the headline cases. 2026-08-16 closed: optional-catch-binding+`finally`, `default`-in-any-position, shared CaseBlock environment. Residual: the completion value of a statement list does not carry past an empty statement or a `var` (`eval('1; var x = 2')` is 2), nor out of a `break` (spec UpdateEmpty); `let` as a plain identifier in a for head (`head-lhs-let.js`, parser); block-lexical generator / async declarations in `switch/`. |
 | `test/built-ins/Array/**` | `splice` / `concat` `Symbol.species` (Symbol-gated). |
-| `test/built-ins/RegExp/**` | Group-name early-error validation, `Symbol.{match,replace,search,split,matchAll}` protocol (Symbol-gated, conformance-only — everyday `str.replace(re,fn)` doesn't use it), lookbehind / unicode-property-escapes / `/v` flag (feature-gated). Null-arg Java leaks + one catastrophic-backtracking timeout in `exec`/`test` (P2). |
+| `test/built-ins/RegExp/**` | Group-name early errors + escape-spelled group names, `Symbol.{match,replace,search,split,matchAll}` protocol (Symbol-gated, conformance-only — everyday `str.replace(re,fn)` doesn't use it), lookbehind / unicode-property-escapes / `/v` flag (feature-gated). Null-arg Java leaks + one catastrophic-backtracking timeout in `exec`/`test` (P2). |
 | `test/built-ins/String/**` | Parser-blocked; Symbol-gated tail. See [JS_ENGINE.md § Spec preamble at built-in entry points](../docs/JS_ENGINE.md#spec-preamble-at-built-in-entry-points). |
 | `test/built-ins/Object/**` | Descriptor edges; `seal` (TypedArray-gated); Annex-B `arguments` aliasing. See [JS_ENGINE.md § Property attributes](../docs/JS_ENGINE.md#property-attributes). |
 | `test/built-ins/JSON/**` | *(Shipped: `parse` reviver, `stringify` `toJSON`, replacer-function holder-`this`, PropertyList at nested levels — `JsJson.serializeProperty` is now the single SerializeJSONProperty walk.)* Residual: non-finite numbers emit `NaN`/`Infinity` instead of `null`; a root that serializes to nothing (`undefined`, a function) returns the text `"undefined"`/`"null"` instead of the value `undefined`; accessor properties serialize as `null` instead of invoking the getter (`toMap` is a raw-value view); `-0`/`__proto__` parser tail. Calibration: run JSONTestSuite — see [JS_ENGINE.md § Future TODO Items](../docs/JS_ENGINE.md#2-future-todo-items). |
@@ -652,11 +658,13 @@ Picked off opportunistically when nearby — not session-sized on their own.
   `JsBuiltinMethod` infra in place; most residual `name.js` fails are
   Symbol-gated.
 
-- **RegExp group-name early-error validation** (capture access itself
-  works): `(?<__proto__>…)` / `(?<_>…)` should SyntaxError — engine
-  accepts; part of the parser-tightening sweep. (The functional-replace
-  misbehavior that used to sit here turned out to be the `/g`
-  fire-once bug — promoted to P0.2.)
+- **RegExp group-name early errors** (capture access itself works, and a
+  name that is not a RegExpIdentifierName is a SyntaxError): a dangling
+  `\k<name>` or a duplicate name in a regex *literal* throws only when the
+  literal is evaluated, not at parse time — the regexp-literal validation
+  item in the deprioritized backlog. Group names spelled with `\u` escapes
+  are rejected instead of decoded (`JsRegex.aliasGroupNames`). A forward
+  named reference (`/\k<a>(?<a>x)/`) is a SyntaxError: Java has no forward references.
 
 - **BoundNames walk residual**: object-method simple-param duplicate in
   sloppy code (rare).
@@ -920,6 +928,8 @@ etc/run.sh --only 'test/language/**' --max-duration 300000 # scoped, 5-min cap
 etc/run.sh --full                                          # PASS rows + HTML
 ```
 
+A full dev-mode run (install + all ~53k tests) takes about 2 minutes.
+
 **`etc/run.sh` cannot be used for an A/B against a different build.** Its first
 step installs karate-js from the reactor, so pointing it at a jar you staged
 from a worktree or a previous commit silently overwrites that jar and measures
@@ -1017,13 +1027,16 @@ with `flags: [module]` and `features: [Symbol]` is skipped with the *module*
 reason (the `flags` match fires before `features` is consulted). If you want
 `features: [Symbol]` to win, don't have a matching flag rule.
 
-Starter set covers Symbol, BigInt, generators, class syntax, Proxy, Reflect,
-async iteration (`for await` / async generators / `Symbol.asyncIterator`),
-`flags: [async]` tests (harness doneprintHandle gap, not an engine gap),
-Temporal, TypedArray beyond Uint8Array, WeakRef, ArrayBuffer, and the suite
-directories `test/intl402/`, `test/staging/`, `test/annexB/`. The
-`async-functions` / `Promise` / `globalThis` feature skips were removed
-when that surface landed. To add a skip: edit the YAML under the right section with a
+The current set covers the Symbol primitive, class syntax (plus the
+`**/class/**` and `expressions/super/**` path rules), Proxy, Reflect, async
+iteration (`for await` / async generators / `Symbol.asyncIterator`),
+Temporal, the TypedArray / ArrayBuffer / DataView / Atomics family, WeakRef /
+FinalizationRegistry, the unimplemented RegExp features (lookbehind, unicode
+property escapes, match indices, duplicate named groups, `/v`),
+`flags: [module]`, and the suite directories `test/intl402/`,
+`test/staging/`, `test/annexB/`. BigInt, generators, `async-functions`,
+`Promise`, `globalThis` and `flags: [async]` tests are not skipped — they run.
+To add a skip: edit the YAML under the right section with a
 `reason`. To remove a skip: delete the entry, re-run the relevant `--only`
 glob, debug failures with `--single -v`.
 
@@ -1217,7 +1230,7 @@ lookups (one test, one symbol) — run those inline.
 
 ### Real-world smoke battery
 
-A ~67-snippet battery of idiomatic modern JS (the constructs LLMs actually
+A 75-snippet battery of idiomatic modern JS (the constructs LLMs actually
 emit: arrows, destructuring, spread, optional chaining, classes, async,
 generators, regex named groups, …), each snippet self-checking and throwing
 on a wrong result. Lives in [`etc/smoke/`](etc/smoke/) — `Smoke.java` evals

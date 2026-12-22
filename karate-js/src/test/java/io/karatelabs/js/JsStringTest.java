@@ -428,4 +428,29 @@ class JsStringTest extends EvalBase {
         assertEquals("RangeError: Invalid count value: -1", eval("try { 'a'.repeat(-1) } catch (e) { e.name + ': ' + e.message }"));
     }
 
+    @Test
+    void testReplaceWithStringPattern() {
+        // a string pattern replaces only the first occurrence
+        assertEquals("a+b-c", eval("'a-b-c'.replace('-', '+')"));
+        // GetSubstitution applies to a string replacement; with no captures $1 stays literal
+        assertEquals("a[b]c", eval("'abc'.replace('b', '[$&]')"));
+        assertEquals("a$c", eval("'abc'.replace('b', '$$')"));
+        assertEquals("aac", eval("'abc'.replace('b', '$`')"));
+        assertEquals("acc", eval("'abc'.replace('b', \"$'\")"));
+        assertEquals("a$1c", eval("'abc'.replace('b', '$1')"));
+        assertEquals("a$<x>c", eval("'abc'.replace('b', '$<x>')"));
+        assertEquals("xabc", eval("'abc'.replace('', 'x')"));
+        assertEquals("a[b,1,abc]c", eval("'abc'.replace('b', function (m, p, s) { return '[' + [m, p, s] + ']' })"));
+    }
+
+    @Test
+    void testReplaceAllWithStringPattern() {
+        assertEquals("a$b$c", eval("'aXbXc'.replaceAll('X', '$$')"));
+        assertEquals("a[X]b[X]c", eval("'aXbXc'.replaceAll('X', '[$&]')"));
+        assertEquals("xaxbx", eval("'ab'.replaceAll('', 'x')"));
+        assertEquals("x", eval("''.replaceAll('', 'x')"));
+        assertEquals("ba", eval("'aaa'.replaceAll('aa', 'b')"));
+        assertEquals("a1b3c", eval("'aXbXc'.replaceAll('X', function (m, p) { return p })"));
+    }
+
 }

@@ -502,14 +502,24 @@ class JsStringPrototype extends Prototype {
             return regex.replace(s, argString(args, 1, context));
         }
         String searchStr = argString(args, 0, context);
-        if (replacement instanceof JsCallable fn) {
-            int idx = s.indexOf(searchStr);
-            if (idx < 0) return s;
-            Object r = Interpreter.call(fn, context, new Object[]{searchStr, idx, s});
-            String coerced = Terms.toStringCoerce(r, context instanceof CoreContext cc ? cc : null);
-            return s.substring(0, idx) + coerced + s.substring(idx + searchStr.length());
+        String replaceStr = replacement instanceof JsCallable ? null : argString(args, 1, context);
+        int idx = s.indexOf(searchStr);
+        if (idx < 0) return s;
+        StringBuilder sb = new StringBuilder(s.length()).append(s, 0, idx);
+        appendStringReplacement(sb, s, searchStr, idx, replacement, replaceStr, context);
+        return sb.append(s, idx + searchStr.length(), s.length()).toString();
+    }
+
+    // The replacement for one match of a string pattern: a function's result
+    // coerced to string, or the template through GetSubstitution.
+    private static void appendStringReplacement(StringBuilder sb, String s, String searchStr, int idx,
+                                                Object replacement, String replaceStr, Context context) {
+        if (replaceStr == null) {
+            Object r = Interpreter.call((JsCallable) replacement, context, new Object[]{searchStr, idx, s});
+            sb.append(Terms.toStringCoerce(r, context instanceof CoreContext cc ? cc : null));
+        } else {
+            JsRegex.appendSubstitution(sb, replaceStr, s, idx, idx + searchStr.length());
         }
-        return s.replace(searchStr, argString(args, 1, context));
     }
 
     private Object replaceAll(Context context, Object[] args) {
@@ -526,28 +536,19 @@ class JsStringPrototype extends Prototype {
             return regex.replace(s, argString(args, 1, context));
         }
         String searchStr = argString(args, 0, context);
-        if (replacement instanceof JsCallable fn) {
-            // Walk every literal occurrence; coerce each callback result to string.
-            StringBuilder sb = new StringBuilder();
-            int from = 0;
-            while (true) {
-                int idx = searchStr.isEmpty() ? from : s.indexOf(searchStr, from);
-                if (idx < 0 || (searchStr.isEmpty() && from > s.length())) break;
-                sb.append(s, from, idx);
-                Object r = Interpreter.call(fn, context, new Object[]{searchStr, idx, s});
-                sb.append(Terms.toStringCoerce(r, context instanceof CoreContext cc ? cc : null));
-                if (searchStr.isEmpty()) {
-                    if (from < s.length()) sb.append(s.charAt(from));
-                    from++;
-                } else {
-                    from = idx + searchStr.length();
-                }
-            }
-            // an empty search advances `from` one past the end on the final pass
-            sb.append(s, Math.min(from, s.length()), s.length());
-            return sb.toString();
+        String replaceStr = replacement instanceof JsCallable ? null : argString(args, 1, context);
+        // Spec §22.1.3.20: matches are non-overlapping, left to right; an empty
+        // search matches at every position, the start and the end included.
+        int advance = Math.max(1, searchStr.length());
+        StringBuilder sb = new StringBuilder(s.length());
+        int end = 0;
+        for (int idx = s.indexOf(searchStr); idx >= 0;
+             idx = idx + advance > s.length() ? -1 : s.indexOf(searchStr, idx + advance)) {
+            sb.append(s, end, idx);
+            appendStringReplacement(sb, s, searchStr, idx, replacement, replaceStr, context);
+            end = idx + searchStr.length();
         }
-        return s.replace(searchStr, argString(args, 1, context));
+        return sb.append(s, end, s.length()).toString();
     }
 
     // Spec §22.1.3.18 — for each match: call fn(match, p1...pN, offset, string)

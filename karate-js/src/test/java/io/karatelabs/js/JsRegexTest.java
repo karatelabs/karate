@@ -375,4 +375,74 @@ class JsRegexTest extends EvalBase {
                 eval("try { new RegExp('a', 'z') } catch (e) { e.name + ': ' + e.message }"));
     }
 
+    @Test
+    void testNamedGroupNamesBeyondJavaIdentifiers() {
+        assertEquals("42", eval("/(?<user_id>\\d+)/.exec('id=42').groups.user_id"));
+        assertEquals("7", eval("/(?<$n>\\d)/.exec('7').groups.$n"));
+        assertEquals("ab", eval("/(?<café>a)(?<b2>b)/.exec('ab').groups['café'] + /(?<café>a)(?<b2>b)/.exec('ab').groups.b2"));
+        assertEquals(true, eval("/(?<first_char>.)\\k<first_char>/.test('xx')"));
+        assertEquals(false, eval("/(?<first_char>.)\\k<first_char>/.test('xy')"));
+        assertEquals("42-x", eval("'x-42'.replace(/(?<a_b>\\w+)-(?<c_d>\\d+)/, '$<c_d>-$<a_b>')"));
+        assertEquals("[\"user_id\"]", eval("JSON.stringify(Object.keys('5'.match(/(?<user_id>\\d)/).groups))"));
+        assertEquals("5", eval("'5'.replace(/(?<user_id>\\d)/, function () { return arguments[arguments.length - 1].user_id })"));
+        assertEquals("5", eval("[...'5'.matchAll(/(?<user_id>\\d)/g)][0].groups.user_id"));
+        assertEquals("SyntaxError", eval("try { new RegExp('(?<\\u{1F98A}>x)') } catch (e) { e.name }"));
+        assertEquals("SyntaxError", eval("try { new RegExp('(?<a\\uD801>x)') } catch (e) { e.name }"));
+        assertEquals("SyntaxError", eval("try { new RegExp('(?<1a>x)') } catch (e) { e.name }"));
+        // lookbehind and a class are not group names
+        assertEquals("b", eval("/(?<=a)b/.exec('ab')[0]"));
+        assertEquals("x", eval("/[(?<a_b>]x/.exec('(x')[0].substring(1)"));
+    }
+
+    @Test
+    void testReplaceWithGlobalRegexResetsLastIndex() {
+        assertEquals(0, eval("var re = /a/g; 'aXa'.replace(re, 'b'); re.lastIndex"));
+        assertEquals(true, eval("var re = /a/g; 'aXa'.replace(re, 'b'); re.test('a')"));
+        assertEquals(3, eval("var re = /a/; re.lastIndex = 3; 'aXa'.replace(re, 'b'); re.lastIndex"));
+    }
+
+    @Test
+    void testUnicodeCodePointEscape() {
+        assertEquals(true, eval("/\\u{61}/u.test('a')"));
+        assertEquals(true, eval("/^\\u{1F600}$/u.test('\\u{1F600}')"));
+        assertEquals(true, eval("/[\\u{61}-\\u{63}]/u.test('b')"));
+    }
+
+    @Test
+    void testBackspaceInCharacterClass() {
+        assertEquals(true, eval("/[\\b]/.test('\\b')"));
+        assertEquals(false, eval("/[\\b]/.test('b')"));
+        assertEquals(true, eval("/a\\b/.test('a b')"));
+    }
+
+    @Test
+    void testNamedReferenceMustNameADeclaredGroup() {
+        // `_` compiles under a generated alias; a reference spelled like that alias names no JS group
+        assertEquals("SyntaxError", eval("try { new RegExp('(?<_>a)\\\\k<g0>') } catch (e) { e.name }"));
+        assertEquals("SyntaxError", eval("try { new RegExp('(?<a>a)\\\\k<b>') } catch (e) { e.name }"));
+        // a user group named like an alias keeps its own capture
+        assertEquals("a,b", eval("var g = /(?<g0>a)(?<_>b)\\k<g0>/.exec('aba').groups; g.g0 + ',' + g._"));
+        assertEquals("[]", eval("'a'.replace(/(?<_>a)/, '[$<g0>]')"));
+        assertEquals("[a]", eval("'a'.replace(/(?<_>a)/, '[$<_>]')"));
+    }
+
+    @Test
+    void testReplacementTemplateIsLinear() {
+        String dollarLt = "$<".repeat(400000);
+        assertTimeout(java.time.Duration.ofSeconds(10), () -> {
+            assertEquals(dollarLt, eval("'x'.replace('x', '$<'.repeat(400000))"));
+            assertEquals(dollarLt, eval("'x'.replace(/x/, '$<'.repeat(400000))"));
+            assertEquals(dollarLt, eval("'x'.replace(/(?<n>x)/, '$<'.repeat(400000))"));
+        });
+    }
+
+    @Test
+    void testReplaceEdgePins() {
+        assertEquals(0, eval("var re = /z/g; re.lastIndex = 2; 'abc'.replace(re, 'y'); re.lastIndex"));
+        assertEquals(false, eval("/\\\\u{61}/u.test('a')"));
+        assertEquals(true, eval("/[\\b1]/.test('\\b') && /[\\b1]/.test('1') && !/[\\b1]/.test('b')"));
+        assertEquals("b", eval("'aba'.replace(/a/g, '')"));
+        assertEquals("-a-b-", eval("'ab'.replace(/(?:)/g, '-')"));
+    }
+
 }

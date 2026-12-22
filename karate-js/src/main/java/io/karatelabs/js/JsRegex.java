@@ -24,7 +24,11 @@
 package io.karatelabs.js;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -48,6 +52,10 @@ public class JsRegex extends JsObject {
     // we extract it ourselves at construction. Empty when the pattern has
     // no `(?<name>…)` groups.
     public final List<String> groupNames;
+    // Every declared JS group name to the name it compiles under. Java group
+    // names are ASCII letters and digits only; a JS name outside that set
+    // (`user_id`, `$x`, `café`) gets an alias, every other name is its own.
+    private final Map<String, String> javaGroupNames;
 
     private int lastIndex = 0;
 
@@ -88,10 +96,12 @@ public class JsRegex extends JsObject {
         this.global = this.flags.contains("g");
         this.sticky = this.flags.contains("y");
         this.groupNames = extractGroupNames(this.pattern);
+        this.javaGroupNames = aliasGroupNames(this.groupNames, this.pattern, this.flags);
         int javaFlags = translateJsFlags(this.flags);
         try {
             // unescape js-specific regex syntax that differs from Java
-            String javaPattern = translateJsRegexToJava(this.pattern, this.flags.contains("u") || this.flags.contains("v"));
+            String javaPattern = translateJsRegexToJava(this.pattern, this.flags.contains("u") || this.flags.contains("v"),
+                    javaGroupNames);
             this.javaPattern = Pattern.compile(javaPattern, javaFlags);
         } catch (PatternSyntaxException e) {
             throw invalid(pattern, flags, e);
@@ -111,9 +121,11 @@ public class JsRegex extends JsObject {
         this.global = this.flags.contains("g");
         this.sticky = this.flags.contains("y");
         this.groupNames = extractGroupNames(this.pattern);
+        this.javaGroupNames = aliasGroupNames(this.groupNames, this.pattern, this.flags);
         int javaFlags = translateJsFlags(this.flags);
         try {
-            String javaPattern = translateJsRegexToJava(this.pattern, this.flags.contains("u") || this.flags.contains("v"));
+            String javaPattern = translateJsRegexToJava(this.pattern, this.flags.contains("u") || this.flags.contains("v"),
+                    javaGroupNames);
             this.javaPattern = Pattern.compile(javaPattern, javaFlags);
         } catch (PatternSyntaxException e) {
             throw invalid(pattern, this.flags, e);
@@ -174,6 +186,60 @@ public class JsRegex extends JsObject {
         return names;
     }
 
+    // A name spelled with a unicode escape is left to Java, which rejects it.
+    private static Map<String, String> aliasGroupNames(List<String> names, String pattern, String flags) {
+        if (names.isEmpty()) return Map.of();
+        Map<String, String> aliases = new LinkedHashMap<>();
+        Set<String> taken = new HashSet<>(names);
+        int next = 0;
+        for (String name : names) {
+            if (aliases.containsKey(name)) continue;
+            if (isJavaGroupName(name) || name.indexOf('\\') >= 0) {
+                aliases.put(name, name);
+                continue;
+            }
+            if (!isGroupName(name)) {
+                throw JsErrorException.syntaxError("Invalid regular expression: /" + pattern + "/" + flags
+                        + ": Invalid capture group name");
+            }
+            String alias;
+            do {
+                alias = "g" + next++;
+            } while (!taken.add(alias));
+            aliases.put(name, alias);
+        }
+        return aliases;
+    }
+
+    private static boolean isJavaGroupName(String name) {
+        if (name.isEmpty()) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (!letter && (i == 0 || c < '0' || c > '9')) return false;
+        }
+        return true;
+    }
+
+    // RegExpIdentifierName (§22.2.1) without escapes: ID_Start, `$` or `_`, then
+    // ID_Continue, `$`, ZWNJ or ZWJ. A lone surrogate is neither.
+    private static boolean isGroupName(String name) {
+        for (int i = 0; i < name.length(); ) {
+            int cp = name.codePointAt(i);
+            boolean ok = cp == '$' || cp == '_' || (i == 0
+                    ? Character.isUnicodeIdentifierStart(cp)
+                    : cp == 0x200C || cp == 0x200D
+                    || (Character.isUnicodeIdentifierPart(cp) && !Character.isIdentifierIgnorable(cp)));
+            if (!ok) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    private String javaGroupName(String name) {
+        return javaGroupNames.get(name);
+    }
+
     // Spec §22.2.7.2 RegExpBuiltinExec: the match result's `groups` is an
     // OrdinaryObjectCreate(null) mapping each name to its capture (or
     // {@code undefined} when that group didn't participate), and is
@@ -187,7 +253,7 @@ public class JsRegex extends JsObject {
         JsObject groups = new JsObject();
         groups.setPrototype(null);
         for (String name : groupNames) {
-            String g = matcher.group(name);
+            String g = matcher.group(javaGroupName(name));
             groups.putMember(name, g != null ? g : Terms.UNDEFINED);
         }
         return groups;
@@ -195,8 +261,9 @@ public class JsRegex extends JsObject {
 
     // Inside a JS character class `[` and `&` are literal, where Java reads a nested class and `&&`
     // intersection; `[^]` matches any character and `[]` none (§22.2.1).
-    static String translateJsRegexToJava(String jsPattern, boolean unicode) {
-        if (jsPattern.indexOf('[') < 0 && jsPattern.indexOf("\\0") < 0 && (unicode || jsPattern.indexOf('{') < 0)) {
+    static String translateJsRegexToJava(String jsPattern, boolean unicode, Map<String, String> groupAliases) {
+        if (jsPattern.indexOf('[') < 0 && jsPattern.indexOf("\\0") < 0 && jsPattern.indexOf('{') < 0
+                && groupAliases.isEmpty()) {
             return jsPattern;
         }
         int n = jsPattern.length();
@@ -213,8 +280,20 @@ public class JsRegex extends JsObject {
                 } else if ((e == 'p' || e == 'P' || e == 'u' && unicode) && i + 1 < n && jsPattern.charAt(i + 1) == '{') {
                     int close = jsPattern.indexOf('}', i + 1); // a property or code point escape keeps its braces
                     int end = close < 0 ? n : close + 1;
-                    sb.append(c).append(e).append(jsPattern, i + 1, end);
+                    sb.append(c).append(e == 'u' ? 'x' : e).append(jsPattern, i + 1, end);
                     i = end - 1;
+                } else if (inClass && e == 'b') {
+                    sb.append("\\x08"); // ClassEscape `\b` is backspace; Java has no such escape
+                } else if (e == 'k' && !inClass && !groupAliases.isEmpty()) {
+                    // with named groups `\k` must name a declared one: checked against the
+                    // JS names, so a reference spelled like a generated alias cannot resolve
+                    int close = jsPattern.startsWith("<", i + 1) ? jsPattern.indexOf('>', i + 2) : -1;
+                    String alias = close < 0 ? null : groupAliases.get(jsPattern.substring(i + 2, close));
+                    if (alias == null) {
+                        throw new PatternSyntaxException("Invalid named capture referenced", jsPattern, i - 1);
+                    }
+                    sb.append("\\k<").append(alias).append('>');
+                    i = close;
                 } else {
                     sb.append(c).append(e);
                 }
@@ -232,6 +311,15 @@ public class JsRegex extends JsObject {
                         sb.append('^');
                         i++;
                     }
+                }
+            } else if (!inClass && c == '(' && !groupAliases.isEmpty() && jsPattern.startsWith("?<", i + 1)) {
+                int close = jsPattern.indexOf('>', i + 3);
+                String alias = close < 0 ? null : groupAliases.get(jsPattern.substring(i + 3, close));
+                if (alias != null) {
+                    sb.append("(?<").append(alias).append('>');
+                    i = close;
+                } else {
+                    sb.append(c); // lookbehind `(?<=` / `(?<!`
                 }
             } else if (inClass && c == ']') {
                 inClass = false;
@@ -320,24 +408,35 @@ public class JsRegex extends JsObject {
             // literal two chars. Java's appendReplacement throws
             // "Illegal group reference" for the same input. Do the walk
             // explicitly so Java semantics never leak through.
-            appendSubstitution(result, replacement, matcher, str);
+            appendSubstitution(result, replacement, str, matcher.start(), matcher.end(), matcher, this);
             last = matcher.end();
-            lastIndex = last;
             if (!global) {
+                if (sticky) lastIndex = last;
                 break;
             }
+        }
+        if (global) {
+            resetLastIndex();
         }
         result.append(str, last, str.length());
         return result.toString();
     }
 
-    // Spec §22.1.3.18 GetSubstitution. {@code matched}/{@code position}/
-    // {@code string} are derived from the matcher; {@code captures} are
-    // groups 1..N. Walks the replacement template and emits literal text
-    // mixed with substitution slices.
-    private static void appendSubstitution(StringBuilder out, String tmpl,
-                                            Matcher matcher, String input) {
+    // GetSubstitution for a string pattern: no captures, so only $$ $& $` $' are special.
+    static void appendSubstitution(StringBuilder out, String tmpl, String input, int start, int end) {
+        appendSubstitution(out, tmpl, input, start, end, null, null);
+    }
+
+    // Spec §22.1.3.18 GetSubstitution for the match input[start, end).
+    // {@code captures} are the matcher's groups 1..N; a string pattern passes
+    // no matcher and no regex, so `$n` stays literal, as does `$<` when there
+    // are no named groups. Walks the replacement template and emits literal
+    // text mixed with substitution slices.
+    private static void appendSubstitution(StringBuilder out, String tmpl, String input, int start, int end,
+                                           Matcher matcher, JsRegex regex) {
         int n = tmpl.length();
+        // past the last `>` no `$<` can close: literal without a search, which keeps the walk linear
+        int lastClose = regex == null || regex.groupNames.isEmpty() ? -1 : tmpl.lastIndexOf('>');
         for (int i = 0; i < n; i++) {
             char c = tmpl.charAt(i);
             if (c != '$' || i + 1 >= n) {
@@ -347,25 +446,20 @@ public class JsRegex extends JsObject {
             char next = tmpl.charAt(i + 1);
             switch (next) {
                 case '$' -> { out.append('$'); i++; }
-                case '&' -> { out.append(matcher.group()); i++; }
-                case '`' -> { out.append(input, 0, matcher.start()); i++; }
-                case '\'' -> { out.append(input, matcher.end(), input.length()); i++; }
+                case '&' -> { out.append(input, start, end); i++; }
+                case '`' -> { out.append(input, 0, start); i++; }
+                case '\'' -> { out.append(input, end, input.length()); i++; }
                 case '<' -> {
+                    if (i + 2 > lastClose) { out.append(c); continue; }
                     int close = tmpl.indexOf('>', i + 2);
-                    if (close < 0) { out.append(c); continue; }
                     String name = tmpl.substring(i + 2, close);
-                    String g;
-                    try {
-                        g = matcher.group(name);
-                    } catch (IllegalArgumentException | IllegalStateException ex) {
-                        // No such named group — spec says emit empty string.
-                        g = "";
-                    }
+                    // no such named group: the empty string
+                    String g = regex.groupNames.contains(name) ? matcher.group(regex.javaGroupName(name)) : null;
                     if (g != null) out.append(g);
                     i = close;
                 }
                 default -> {
-                    if (next < '0' || next > '9') {
+                    if (matcher == null || next < '0' || next > '9') {
                         out.append(c);
                         continue;
                     }
