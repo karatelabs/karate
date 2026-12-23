@@ -358,6 +358,35 @@ class SuiteCancelTest {
     }
 
     @Test
+    void aCancelDuringACallOfARetryUntilIsNotRetried(@TempDir Path dir) throws Exception {
+        try (HangingStub stub = new HangingStub()) {
+            Files.writeString(dir.resolve("main.feature"), """
+                    Feature: poll
+                    Scenario: poll
+                    * configure retry = { count: 3, interval: 5000 }
+                    * url '%s'
+                    * retry until responseStatus == 200
+                    * method get
+                    """.formatted(stub.url()));
+            AtomicInteger attempts = new AtomicInteger();
+            Suite suite = builder(dir).listener(event -> {
+                if (event.getType() == RunEventType.HTTP_ENTER) {
+                    attempts.incrementAndGet();
+                }
+                return true;
+            }).buildSuite(1);
+            Run run = new Run(suite);
+            long elapsed = run.cancelWhen(stub.received);
+            SuiteResult result = run.result();
+            assertCancelledOutcome(run, elapsed);
+            assertEquals(1, attempts.get(), "no attempt after the cancel");
+            ScenarioResult poll = result.getFeatureResults().getFirst().getScenarioResults().getFirst();
+            assertTrue(poll.isCancelled());
+            assertTrue(poll.getStepResults().get(3).isCancelled(), "the method step");
+        }
+    }
+
+    @Test
     void aParallelRunCancelsQueuedScenarios(@TempDir Path dir) throws Exception {
         StringBuilder sb = new StringBuilder("Feature: parallel\n");
         for (int i = 0; i < 40; i++) {
