@@ -166,6 +166,11 @@ public class HttpRequestBuilder implements SimpleObject {
             reset();
             throw e;
         }
+        return send(request);
+    }
+
+    /** Sends {@code request}, the one {@link #build} returned last, and resets this builder. */
+    public HttpResponse send(HttpRequest request) {
         if (client == null) {
             throw new RuntimeException("http client not set");
         }

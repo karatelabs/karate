@@ -24,6 +24,7 @@
 package io.karatelabs.core;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.http.HttpRequest;
 import io.karatelabs.http.HttpResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -1940,6 +1941,41 @@ class StepHttpTest {
             * match response == { a: 2, b: 'resolved' }
             """);
         assertPassed(sr);
+    }
+
+    @Test
+    void testPerfHookGetsTheRequestThatIsSent(@TempDir Path dir) throws Exception {
+        List<HttpRequest> sent = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            sent.add(req);
+            return json("{}");
+        });
+        List<HttpRequest> named = new ArrayList<>();
+        PerfHook hook = new PerfHook() {
+            @Override
+            public String getPerfEventName(HttpRequest request, ScenarioRuntime runtime) {
+                named.add(request);
+                return request.getMethod();
+            }
+
+            @Override
+            public void reportPerfEvent(PerfEvent event) {
+            }
+        };
+        Path feature = dir.resolve("perf.feature");
+        Files.writeString(feature, """
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * request { a: 1 }
+            * method post
+            """);
+        FeatureResult result = Runner.runFeature(feature.toString(), null, hook, null,
+                Runner.builder().httpClientFactory(() -> client));
+        assertTrue(result.isPassed());
+        assertEquals(1, sent.size());
+        assertEquals(1, named.size());
+        assertSame(named.getFirst(), sent.getFirst());
     }
 
     @Test
