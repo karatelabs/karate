@@ -28,6 +28,7 @@ import io.karatelabs.common.Xml;
 import io.karatelabs.js.JavaCallable;
 import io.karatelabs.js.JsValue;
 import org.w3c.dom.Document;
+import java.util.regex.Pattern;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
@@ -107,9 +108,11 @@ public class StepUtils {
      * Check if a string is a valid Karate variable name.
      * Must start with letter or underscore, followed by letters, digits, or underscores.
      */
+        private static final Pattern VAR_NAME_PATTERN = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]*");
+
     public static boolean isValidVariableName(String name) {
         return name != null && !name.isEmpty()
-                && name.matches("[a-zA-Z_][a-zA-Z0-9_]*");
+            && VAR_NAME_PATTERN.matcher(name).matches();
     }
 
     /**
