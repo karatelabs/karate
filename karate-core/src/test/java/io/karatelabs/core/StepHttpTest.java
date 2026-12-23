@@ -1911,6 +1911,68 @@ class StepHttpTest {
     }
 
     @Test
+    void testRetryUntilCallsTheHeadersAndCookiesFunctionsForEveryAttempt() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add(req.getHeader("X-Step") + " " + req.getHeader("X-Count") + " " + req.getHeader("Cookie"));
+            return seen.size() < 3 ? status(503) : json("{}");
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * def headers = []
+            * def cookies = []
+            * configure headers = function(){ headers.push(1); return { 'X-Count': '' + headers.length } }
+            * configure cookies = function(){ cookies.push(1); return { count: '' + cookies.length } }
+            * configure retry = { count: 3, interval: 0 }
+            * header X-Step = 'a'
+            * retry until responseStatus == 200
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("a 1 count=1", "a 2 count=2", "a 3 count=3"), seen);
+    }
+
+    @Test
+    void testRetryUntilSendsTheCookiesOfTheLastReply() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add("" + req.getHeader("Cookie"));
+            HttpResponse response = seen.size() < 3 ? status(503) : json("{}");
+            response.setHeader("Set-Cookie", "sid=" + seen.size());
+            return response;
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * retry until responseStatus == 200
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("null", "sid=1", "sid=2"), seen);
+    }
+
+    @Test
+    void testRetryUntilSendsTheSameParamsOnEveryAttempt() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add(req.getUrlAndPath());
+            return seen.size() < 3 ? status(503) : json("{}");
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * param a = 1
+            * form field b = 2
+            * retry until responseStatus == 200
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(3, seen.size());
+        assertEquals(seen.get(0), seen.get(1));
+        assertEquals(seen.get(0), seen.get(2));
+    }
+
+    @Test
     void testConfigureHeadersVariableNamedGet() {
         // configure headers takes any JS expression: get['x'] is property access, not the get[N] form
         InMemoryHttpClient client = new InMemoryHttpClient(req -> json("{ \"h\": \"" + req.getHeader("X-Test") + "\" }"));
