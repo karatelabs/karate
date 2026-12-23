@@ -73,7 +73,10 @@ public class HttpResponse implements ObjectLike {
     // Only a mutable shape (Map / List / XML Node) is cached — a String or a number cannot be changed
     // in place, so it stays a plain per-read conversion.
     private Object bodyConverted;
-    // what bodyConverted serialized to at conversion time — the mutation check used by syncBody().
+    // the type bodyConverted was parsed as, since a Content-Type may be set after the conversion
+    private ResourceType bodyConvertedType;
+    // what an unchanged bodyConverted serializes to, for the mutation check in syncBody(). Worked out on
+    // the first read of the bytes after a conversion: most bodies are never read as bytes again.
     // A parse/serialize round-trip is not identity (whitespace, key order), so an untouched body must
     // keep its original bytes on the wire.
     private byte[] bodyConvertedBytes;
@@ -225,6 +228,10 @@ public class HttpResponse implements ObjectLike {
             return;
         }
         byte[] now = Json.toBytes(bodyConverted);
+        if (bodyConvertedBytes == null) {
+            // body is still what bodyConverted was parsed from
+            bodyConvertedBytes = Arrays.equals(now, body) ? now : Json.toBytes(convertBody(bodyConvertedType));
+        }
         if (!Arrays.equals(now, bodyConvertedBytes)) {
             body = now;
             bodyConvertedBytes = now;
@@ -286,14 +293,18 @@ public class HttpResponse implements ObjectLike {
         if (bodyConverted != null) {
             return bodyConverted;
         }
-        Object converted = strictParsing
-                ? HttpUtils.fromBytesDeclared(body, rt, xmlNamespaceAware)
-                : HttpUtils.fromBytes(body, false, rt, xmlNamespaceAware);
+        Object converted = convertBody(rt);
         if (converted instanceof Map || converted instanceof List || converted instanceof Node) {
             bodyConverted = converted;
-            bodyConvertedBytes = Json.toBytes(converted);
+            bodyConvertedType = rt;
         }
         return converted;
+    }
+
+    private Object convertBody(ResourceType rt) {
+        return strictParsing
+                ? HttpUtils.fromBytesDeclared(body, rt, xmlNamespaceAware)
+                : HttpUtils.fromBytes(body, false, rt, xmlNamespaceAware);
     }
 
     public boolean isStrictParsing() {
