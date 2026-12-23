@@ -23,6 +23,7 @@
  */
 package io.karatelabs.junit6;
 
+import io.karatelabs.core.RunListener;
 import io.karatelabs.core.Runner;
 import io.karatelabs.http.HttpClientFactory;
 import org.junit.jupiter.api.DynamicNode;
@@ -270,6 +271,17 @@ public class Karate implements Iterable<DynamicNode> {
      */
     public Karate dryRun(boolean enabled) {
         delegate.dryRun(enabled);
+        return this;
+    }
+
+    /**
+     * Set a run event listener.
+     *
+     * @param listener the listener to register
+     * @return this instance for chaining
+     */
+    public Karate listener(RunListener listener) {
+        delegate.listener(listener);
         return this;
     }
 
