@@ -2191,6 +2191,10 @@ public class StepExecutor {
             boolean forMatch = expr.charAt(0) == '(';
             return withReadFor(forMatch ? ReadFor.SCHEMA : ReadFor.DATA, () -> evalWritten(program, true, forMatch));
         }
+        // a quoted string that is all the step wrote is a template as one written in a JSON literal is
+        if (WrittenStrings.isString(program)) {
+            return evalWritten(program, false, false);
+        }
         Object value;
         ReadFor outer = readFor;
         readFor = ReadFor.DATA; // this may be a step run from inside a match
@@ -3587,6 +3591,9 @@ public class StepExecutor {
             io.karatelabs.parser.Node program = runtime.parseAuthored(js, null);
             if (WrittenStrings.isLiteral(program)) {
                 return evalWritten(program, true, false);
+            }
+            if (WrittenStrings.isString(program)) {
+                return evalWritten(program, false, false);
             }
             return runtime.eval(program);
         }

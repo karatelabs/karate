@@ -78,6 +78,13 @@ final class WrittenStrings {
         return node != null && (node.type == NodeType.LIT_OBJECT || node.type == NodeType.LIT_ARRAY);
     }
 
+    /** True if all of {@code program} is one quoted string, or a template with nothing to substitute, in any number of round brackets. */
+    static boolean isString(Node program) {
+        Node expr = soleExpression(program);
+        Node node = expr == null ? null : literal(expr);
+        return node != null && (node.isToken() || (node.type == NodeType.LIT_TEMPLATE && template(node) != null));
+    }
+
     private static Node soleExpression(Node program) {
         Node statement = null;
         for (int i = 0, n = program.size(); i < n; i++) {

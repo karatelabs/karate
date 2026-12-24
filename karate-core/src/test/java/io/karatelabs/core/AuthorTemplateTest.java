@@ -86,7 +86,7 @@ class AuthorTemplateTest {
     void testStringsWrittenAnywhereInTheLiteral() {
         ScenarioRuntime sr = run("""
                 * def a = 1
-                * def data = '#(a)'
+                * def data = '#(' + 'a)'
                 * def nothing = null
                 * def x =
                 \"\"\"
@@ -172,6 +172,142 @@ class AuthorTemplateTest {
         matchVar(sr, "held", Map.of("name", Map.of("is", "Ann")));
         assertEquals("Ann", sr.getVariable("called"));
         matchVar(sr, "response", Map.of("name", "Ann"));
+    }
+
+    @Test
+    void testQuotedStringThatIsAllOfTheExpression() {
+        ScenarioRuntime sr = run("""
+                * def foo = { n: 1 }
+                * def num = 7
+                * def nothing = null
+                * def whole = '#(foo)'
+                * def doubled = "#(num)"
+                * def ticked = `#(num)`
+                * def bracketed = (('#(num)'))
+                * def inline = 'x #(num) y'
+                * def isNull = '#(nothing)'
+                * def optional = '##(nothing)'
+                * def optionalSet = ("##(num)")
+                * def missing = '#(notDefined)'
+                * def optionalMissing = '##(notDefined)'
+                * def plain = 'no # template'
+                """);
+        assertPassed(sr);
+        assertSame(sr.getVariable("foo"), sr.getVariable("whole"));
+        assertEquals(7, sr.getVariable("doubled"));
+        assertEquals(7, sr.getVariable("ticked"));
+        assertEquals(7, sr.getVariable("bracketed"));
+        assertEquals("x 7 y", sr.getVariable("inline"));
+        assertNull(sr.getVariable("isNull"));
+        assertNull(sr.getVariable("optional"));
+        assertEquals(7, sr.getVariable("optionalSet"));
+        // as in a JSON literal, what does not evaluate yet stays for a match to try
+        assertEquals("#(notDefined)", sr.getVariable("missing"));
+        assertNull(sr.getVariable("optionalMissing"));
+        assertEquals("no # template", sr.getVariable("plain"));
+    }
+
+    @Test
+    void testStringThatIsNotWrittenAsAllOfTheExpressionIsData() {
+        ScenarioRuntime sr = run("""
+                * def num = 7
+                * def joined = '#(' + 'num)'
+                * def picked = true ? '#(num)' : null
+                * def make = function(){ return '#(num)' }
+                * def made = make()
+                * def held = joined
+                * def substituted = `#(${'num'})`
+                * def listed = (['#(' + 'num)'][0])
+                * text raw = #(num)
+                * copy copied = joined
+                """);
+        assertPassed(sr);
+        for (String name : List.of("joined", "picked", "made", "held", "substituted", "listed", "raw", "copied")) {
+            assertEquals("#(num)", sr.getVariable(name), name);
+        }
+    }
+
+    @Test
+    void testQuotedStringOfEveryStepThatTakesALiteral() {
+        ScenarioRuntime sr = run(echo(), """
+                * def token = 'abc'
+                * def heads = { 'X-Token': 'abc' }
+                * def queries = { p: 'abc' }
+                * def jar = { sid: 'abc' }
+                * def fields = { f: 'abc' }
+                * def body = { v: 1 }
+                * url 'http://test'
+                * header X-Token = '#(token)'
+                * header X-Late = 'late #(token)'
+                * params '#(queries)'
+                * cookies '#(jar)'
+                * request '#(body)'
+                * method post
+                * def first = response
+                * headers '#(heads)'
+                * configure cookies = '#(jar)'
+                * form fields '#(fields)'
+                * method post
+                * def second = response
+                * configure cookies = null
+                * configure headers = '#(heads)'
+                * method get
+                * def third = response
+                * def data = {}
+                * set data.v = '#(body)'
+                * def same = function(x){ return x }
+                * def called = call same '#(body)'
+                * json converted = '#(body)'
+                """);
+        assertPassed(sr);
+        assertEquals("{\"token\":\"abc\",\"late\":\"late abc\",\"cookie\":\"sid=abc\",\"param\":\"abc\",\"body\":\"{\\\"v\\\":1}\"}", json(sr, "first"));
+        assertEquals("{\"token\":\"abc\",\"late\":null,\"cookie\":\"sid=abc\",\"param\":null,\"body\":\"f=abc\"}", json(sr, "second"));
+        assertEquals("{\"token\":\"abc\",\"late\":null,\"cookie\":null,\"param\":null,\"body\":null}", json(sr, "third"));
+        assertEquals("{\"v\":{\"v\":1}}", json(sr, "data"));
+        assertEquals("{\"v\":1}", json(sr, "called"));
+        assertEquals("{\"v\":1}", json(sr, "converted"));
+    }
+
+    // a step that takes JS and no JSON literal takes its string as it is
+    @Test
+    void testQuotedStringOfAStepThatTakesNoLiteral() {
+        ScenarioRuntime sr = run(echo(), """
+                * def token = 'abc'
+                * url 'http://test'
+                * param p = '#(token)'
+                * method get
+                """);
+        assertPassed(sr);
+        assertEquals("#(token)", ((Map<?, ?>) sr.getVariable("response")).get("param"));
+    }
+
+    @Test
+    void testQuotedStringGivenToACalledFeature() throws IOException {
+        assertEquals(List.of(), runFiles(
+                "called.feature", FEATURE + "* def got = v\n",
+                "main.feature", FEATURE + """
+                        * def body = { v: 1 }
+                        * def result = call read('called.feature') '#(body)'
+                        * match result.got == 1
+                        """));
+    }
+
+    @Test
+    void testQuotedStringInAMockStaysAsItIs() {
+        MockServer server = MockServer.featureString("""
+                Feature:
+                Scenario: pathMatches('/len')
+                * def name = 'x'
+                * def held = '#(name)'
+                * def response = ({ length: held.length })
+                """).port(0).start();
+        try {
+            io.karatelabs.http.HttpResponse res = new io.karatelabs.http.HttpRequestBuilder(new io.karatelabs.http.ApacheHttpClient())
+                    .url(server.getUrl()).path("/len").method("GET").invoke();
+            assertEquals(Map.of("length", "#(name)".length()), res.getBodyConverted());
+        } finally {
+            server.stopAsync();
+        }
     }
 
     private static InMemoryHttpClient echo() {
