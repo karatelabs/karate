@@ -24,15 +24,22 @@
 package io.karatelabs.core;
 
 import io.karatelabs.common.Json;
+import io.karatelabs.common.Resource;
+import io.karatelabs.gherkin.Feature;
 import io.karatelabs.http.HttpRequest;
 import io.karatelabs.http.HttpResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import static io.karatelabs.core.InMemoryHttpClient.*;
 import static io.karatelabs.core.TestUtils.*;
@@ -1971,6 +1978,138 @@ class StepHttpTest {
     }
 
     @Test
+    void testRetryUntilDoesNotRetryACancelledCall() {
+        assertNotRetried(new CancellationException("call cancelled"), false, false);
+    }
+
+    @Test
+    void testRetryUntilDoesNotRetryAnInterruptedCall() {
+        assertNotRetried(new RuntimeException("call interrupted", new IOException(new InterruptedException())), false, true);
+    }
+
+    @Test
+    void testRetryUntilDoesNotRetryWhenTheThreadIsInterrupted() {
+        assertNotRetried(new RuntimeException("call failed"), true, true);
+    }
+
+    @Test
+    void testRetryUntilDoesNotRetryACallCancelledUnderAnotherException() {
+        assertNotRetried(new RuntimeException("call failed", new CancellationException()), false, false);
+    }
+
+    @Test
+    void testRetryUntilKeepsTheInterruptUnderACancelledCall() {
+        CancellationException cancelled = new CancellationException("call cancelled");
+        cancelled.initCause(new InterruptedException());
+        assertNotRetried(cancelled, false, true);
+    }
+
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testRetryUntilRetriesAFailureWhoseCausesLoop() {
+        RuntimeException first = new RuntimeException("first");
+        first.initCause(new RuntimeException("second", first));
+        int[] calls = {0};
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            if (++calls[0] > 1) {
+                return json("{}");
+            }
+            throw first;
+        });
+        ScenarioRuntime sr = new ScenarioRuntime(new KarateJs(Resource.path(""), client), Feature.read(Resource.text("""
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * retry until responseStatus == 200
+            * method get
+            """)).getSections().getFirst().getScenario());
+        ScenarioResult result = sr.call();
+        assertFalse(result.isFailed(), result::getFailureMessage);
+        assertEquals(2, calls[0]);
+    }
+
+    private static void assertNotRetried(RuntimeException failure, boolean interrupt, boolean interrupted) {
+        int[] calls = {0};
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            if (++calls[0] > 1) {
+                return json("{}");
+            }
+            if (interrupt) {
+                Thread.currentThread().interrupt();
+            }
+            throw failure;
+        });
+        // no Suite: a cancelled or interrupted one stops the retry in its own wait
+        ScenarioRuntime sr = new ScenarioRuntime(new KarateJs(Resource.path(""), client), Feature.read(Resource.text("""
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * retry until responseStatus == 200
+            * method get
+            """)).getSections().getFirst().getScenario());
+        ScenarioResult result;
+        boolean flag;
+        try {
+            result = sr.call();
+        } finally {
+            flag = Thread.interrupted();
+        }
+        assertTrue(result.isFailed());
+        assertTrue(result.getFailureMessage().contains(failure.getMessage()), result::getFailureMessage);
+        assertEquals(1, calls[0]);
+        assertEquals(interrupted, flag);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void testRetryUntilEndsWhenTheCountIsNotPositive(int count) {
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> status(503));
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: %d, interval: 0 }
+            * retry until responseStatus == 200
+            * method get
+            """.formatted(count));
+        assertFailedWith(sr, "retry failed after " + count + " attempts");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"headers", "cookies"})
+    void testFailedMethodStepLeavesNothingForTheNextOne(String configured) {
+        List<HttpRequest> sent = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            sent.add(req);
+            return req.getPath().endsWith("other") ? json("{}") : status(503);
+        });
+        // the function throws for the second attempt of the retry, then for the plain call
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure continueOnStepFailure = true
+            * configure retry = { count: 3, interval: 0 }
+            * def calls = []
+            * configure %1$s = function(){ calls.push(1); if (calls.length > 1) throw 'no %1$s'; return {} }
+            * path 'first'
+            * request { a: 1 }
+            * retry until responseStatus == 200
+            * method post
+            * path 'second'
+            * request { a: 2 }
+            * method post
+            * configure %1$s = null
+            * path 'other'
+            * method get
+            """.formatted(configured));
+        assertFailed(sr);
+        assertEquals(2, sent.size());
+        assertEquals("http://test/first", sent.get(0).getUrlAndPath());
+        assertEquals("http://test/other", sent.get(1).getUrlAndPath());
+        assertNull(sent.get(1).getBody());
+    }
+
+    @Test
     void testRetryUntilCallsTheHeadersAndCookiesFunctionsForEveryAttempt() {
         List<String> seen = new ArrayList<>();
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
@@ -2028,6 +2167,7 @@ class StepHttpTest {
             """);
         assertPassed(sr);
         assertEquals(3, seen.size());
+        assertEquals("http://test?a=1&b=2", seen.get(0));
         assertEquals(seen.get(0), seen.get(1));
         assertEquals(seen.get(0), seen.get(2));
     }

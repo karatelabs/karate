@@ -42,6 +42,7 @@ import io.netty.handler.codec.http.multipart.HttpPostMultipartRequestDecoder;
 import io.netty.handler.codec.http.multipart.HttpPostStandardRequestDecoder;
 import io.netty.handler.codec.http.multipart.InterfaceHttpData;
 import io.netty.handler.codec.http.multipart.InterfaceHttpPostRequestDecoder;
+import org.apache.hc.core5.net.URIBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +59,7 @@ public class HttpRequest implements SimpleObject {
     private String path;
     private String pathOriginal;
     private Map<String, List<String>> params;
+    private Map<String, List<String>> urlParams; // the params urlAndPath was written with
     private Map<String, List<String>> headers;
     private byte[] body;
     private boolean bodyProcessed;
@@ -100,6 +102,59 @@ public class HttpRequest implements SimpleObject {
             setPath(raw.path());
             setParams(raw.parameters());
         }
+        params = copyOf(params);
+        paramsInUrl();
+    }
+
+    /** Marks the params as the ones the URL carries: only a later change is written by {@link #applyParamsToUrl}. */
+    void paramsInUrl() {
+        urlParams = copyOf(params);
+    }
+
+    /** Writes the params changed since the URL was set into its query, leaving the rest of the URL as given. */
+    void applyParamsToUrl() {
+        Map<String, List<String>> now = copyOf(params);
+        if (urlAndPath == null || now.equals(urlParams)) {
+            return;
+        }
+        Set<String> changed = new LinkedHashSet<>(now.keySet());
+        changed.addAll(urlParams.keySet());
+        changed.removeIf(name -> Objects.equals(now.get(name), urlParams.get(name)));
+        String[] target = urlAndPath.split("(?=#)", 2);
+        String[] parts = target[0].split("\\?", 2);
+        String[] pairs = (parts.length > 1 ? parts[1] : "").split("(?<=[&;])"); // the decoder ends a param at either
+        String[] names = new String[pairs.length];
+        // a changed name the URL also carried in its own query keeps those leading values: only the params' are replaced
+        Map<String, Integer> kept = new HashMap<>();
+        for (int i = 0; i < pairs.length; i++) {
+            String name = pairs[i].split("[=&;]", 2)[0].replaceAll("%(?![0-9a-fA-F]{2})", "%25"); // a bare %, as in setUrl
+            names[i] = QueryStringDecoder.decodeComponent(name);
+            if (changed.contains(names[i])) {
+                kept.merge(names[i], 1, Integer::sum);
+            }
+        }
+        kept.replaceAll((name, count) -> count - urlParams.getOrDefault(name, List.of()).size());
+        StringBuilder query = new StringBuilder();
+        for (int i = 0; i < pairs.length; i++) {
+            if (!changed.contains(names[i]) || kept.merge(names[i], -1, Integer::sum) >= 0) {
+                query.append(pairs[i]);
+            }
+        }
+        URIBuilder added = new URIBuilder();
+        changed.forEach(name -> now.getOrDefault(name, List.of()).forEach(value -> added.addParameter(name, value)));
+        String given = query.toString().replaceFirst("[&;]$", "");
+        String fresh = added.isQueryEmpty() ? "" : added.toString().substring(1);
+        String joined = given.isEmpty() || fresh.isEmpty() ? given + fresh : given + "&" + fresh;
+        urlAndPath = parts[0] + (joined.isEmpty() ? "" : "?" + joined) + (target.length > 1 ? target[1] : "");
+        paramsInUrl();
+    }
+
+    private static Map<String, List<String>> copyOf(Map<String, List<String>> params) {
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        if (params != null) {
+            params.forEach((name, values) -> copy.put(name, values == null ? List.of() : new ArrayList<>(values)));
+        }
+        return copy;
     }
 
     public String getUrlAndPath() {

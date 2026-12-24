@@ -61,6 +61,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -70,6 +71,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -2528,6 +2530,16 @@ public class StepExecutor {
     }
 
     private void doMethod(String method, boolean soap12) {
+        try {
+            callMethod(method, soap12);
+        } catch (Throwable t) {
+            // a failed step leaves the builder as a completed call does, for a scenario that continues
+            http().reset();
+            throw t;
+        }
+    }
+
+    private void callMethod(String method, boolean soap12) {
         KarateConfig config = runtime.getConfig();
 
         // Set method on the builder up-front so any build() below sees the real method.
@@ -2705,7 +2717,7 @@ public class StepExecutor {
         Suite suite = getSuite();
 
         while (true) {
-            if (retryCount == maxRetries) {
+            if (retryCount >= maxRetries) {
                 throw new RuntimeException("retry failed after " + maxRetries + " attempts: " + retryUntil);
             }
             if (retryCount > 0) {
@@ -2740,8 +2752,11 @@ public class StepExecutor {
                 try {
                     response = http().send(request);
                 } catch (RuntimeException e) {
+                    if (isInterruption(e)) {
+                        throw e;
+                    }
                     // a call that fails is an attempt that did not meet the condition
-                    if (retryCount + 1 == maxRetries) {
+                    if (retryCount + 1 >= maxRetries) {
                         logger.warn("retry failed after {} attempts: {}", maxRetries, retryUntil);
                         throw e;
                     }
@@ -2787,6 +2802,20 @@ public class StepExecutor {
 
             retryCount++;
         }
+    }
+
+    /** True when the call was cancelled, not failed. An interrupt the client wrapped is set on the thread again. */
+    private static boolean isInterruption(RuntimeException e) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>()); // a cause chain may loop
+        boolean cancelled = false;
+        for (Throwable t = e; t != null && seen.add(t); t = t.getCause()) {
+            if (t instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                return true;
+            }
+            cancelled |= t instanceof CancellationException;
+        }
+        return cancelled || Thread.currentThread().isInterrupted();
     }
 
     private void executeStatus(Step step) {

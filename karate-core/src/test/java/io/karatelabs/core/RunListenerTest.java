@@ -640,6 +640,72 @@ class RunListenerTest {
     }
 
     @Test
+    void testHttpEnterParamChangesReachTheServer() {
+        MockServer server = MockServer.featureString("""
+            Feature: mock
+
+              Scenario: pathMatches('/echo')
+                * def response = { uri: '#(requestUri)' }
+            """).port(0).start();
+        List<Object> received = new ArrayList<>();
+        try {
+            Feature feature = Feature.read(Resource.text("""
+                Feature: HTTP_ENTER params
+                  Scenario: params from steps, from the url, none, and one name from both
+                    * def base = 'http://localhost:%d/echo'
+                    * url base + '?keep=a%%2Fb+c'
+                    * param id = 1
+                    * param tag = ['x y', 'z']
+                    * param gone = 1
+                    * method get
+                    * url base + '?id=1&keep=a%%2Fb+c'
+                    * method get
+                    * url base
+                    * method get
+                    * url base + '?tag=base'
+                    * param tag = 'step'
+                    * method get
+                """.formatted(server.getPort())));
+
+            SuiteResult result = Runner.builder()
+                .features(feature)
+                .outputHtmlReport(false)
+                .outputConsoleSummary(false)
+                .backupOutputDir(false)
+                .listener(event -> {
+                    if (event instanceof HttpRunEvent e) {
+                        if (e.type() == RunEventType.HTTP_ENTER) {
+                            e.request().getParams().put("id", List.of("2", "3 &"));
+                            e.request().getParams().remove("gone");
+                            if (List.of("step").equals(e.request().getParams().get("tag"))) {
+                                e.request().getParams().put("tag", List.of("step", "more"));
+                            }
+                        } else {
+                            received.add(e.response().getBodyConverted());
+                        }
+                    }
+                    return true;
+                })
+                .buildSuite()
+                .run();
+
+            assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        } finally {
+            server.stopAndWait();
+        }
+        assertEquals(4, received.size());
+        String id = "id=2&id=3%20%26";
+        assertUri("/echo?keep=a%2Fb%2Bc&tag=x%20y&tag=z&" + id, received.get(0));
+        assertUri("/echo?keep=a%2Fb+c&" + id, received.get(1));
+        assertUri("/echo?" + id, received.get(2));
+        assertUri("/echo?tag=base&tag=step&tag=more&" + id, received.get(3));
+    }
+
+    private static void assertUri(String expected, Object received) {
+        assertEquals(expected, ((Map<?, ?>) received).get("uri"));
+    }
+
+    @Test
     void testHttpEnterReturnFalseSkipsRequest() {
         // Track if the real HTTP client was called
         boolean[] clientCalled = {false};

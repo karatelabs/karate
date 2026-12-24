@@ -157,6 +157,7 @@ public class HttpRequestBuilder implements SimpleObject {
         // Also set params on request so InMemoryHttpClient and others can access them
         if (params != null) {
             request.setParams(params);
+            request.paramsInUrl();
         }
         return request;
     }
@@ -180,6 +181,7 @@ public class HttpRequestBuilder implements SimpleObject {
         AuthHandler auth = authHandler;
         OAuth2Token signed = signedWith;
         reset();
+        request.applyParamsToUrl(); // a listener may have changed them since the build
         HttpResponse response = client.invoke(request);
         response.setRequest(request);
         if (response.getStatus() == 401 && signed != null && auth instanceof OAuth2AuthHandler oauth2) {
