@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<?xml-stylesheet href="cat.xsl"?>
+<!-- a cat -->
+<cat id="#(id)"><name>#(name)</name></cat>

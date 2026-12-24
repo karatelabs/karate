@@ -2231,8 +2231,8 @@ public class Xml {
     }
 
     public static void setByPath(Document doc, String path, Node in, Map<String, String> namespaces) {
-        if (in.getNodeType() == Node.DOCUMENT_NODE) {
-            in = in.getFirstChild();
+        if (in instanceof Document root) {
+            in = root.getDocumentElement(); // not the first child, which can be a comment
         }
         Node node = getNodeByPath(doc, path, true, namespaces);
         if (node == null) {

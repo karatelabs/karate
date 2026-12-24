@@ -299,8 +299,8 @@ public class KarateJs extends KarateJsBase implements PerfContext {
      */
     private void processXmlEmbeddedExpressions(org.w3c.dom.Node node) {
         if (node == null) return;
-        if (node.getNodeType() == org.w3c.dom.Node.DOCUMENT_NODE) {
-            node = node.getFirstChild();
+        if (node instanceof Document doc) {
+            node = doc.getDocumentElement(); // not the first child, which can be a comment
         }
         if (node == null) return;
 
