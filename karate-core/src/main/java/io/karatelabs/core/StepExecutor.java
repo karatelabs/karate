@@ -2613,8 +2613,9 @@ public class StepExecutor {
                 response.setStrictParsing(runtime.getConfig().isStrictResponseParsing());
                 response.setXmlNamespaceAware(runtime.getConfig().isXmlNamespaceAware());
             } else {
-                // Request skipped by listener
+                // Request skipped by listener: reset as invoke() does, so the next request starts clean
                 response = HttpResponse.skipped(request);
+                http().reset();
             }
 
             // Fire HTTP_EXIT event (always, even for skipped)
@@ -2729,8 +2730,9 @@ public class StepExecutor {
                 response.setStrictParsing(config.isStrictResponseParsing());
                 response.setXmlNamespaceAware(config.isXmlNamespaceAware());
             } else {
-                // Request skipped by listener
+                // Request skipped by listener: reset as invoke() does, so the next request starts clean
                 response = HttpResponse.skipped(request);
+                http().reset();
             }
 
             // Fire HTTP_EXIT event (always, even for skipped)

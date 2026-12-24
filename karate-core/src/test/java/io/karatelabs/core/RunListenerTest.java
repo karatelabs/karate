@@ -643,6 +643,65 @@ class RunListenerTest {
         assertEquals(0, exitEvent.response().getStatus());
     }
 
+    @Test
+    void testSkippedRequestLeavesNothingForTheNextOne() {
+        List<HttpRequest> sent = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            sent.add(req);
+            return json("{ \"ok\": true }");
+        });
+
+        // the first call of each scenario is skipped
+        String featureText = """
+            Feature: Skip HTTP Test
+              Background:
+                * url 'http://test'
+
+              Scenario: plain
+                * path 'skipped'
+                * param one = 1
+                * header X-One = 'a'
+                * cookie one = 'b'
+                * request { a: 1 }
+                * method post
+                * match responseStatus == 0
+                * param two = 2
+                * method get
+                * status 200
+
+              Scenario: retry until
+                * path 'skipped'
+                * param one = 1
+                * header X-One = 'a'
+                * retry until responseStatus == 0
+                * method get
+                * param two = 2
+                * method get
+                * status 200
+            """;
+        Feature feature = Feature.read(Resource.text(featureText));
+
+        SuiteResult result = Runner.builder()
+            .features(feature)
+            .outputHtmlReport(false)
+            .outputConsoleSummary(false)
+            .backupOutputDir(false)
+            .httpClientFactory(() -> client)
+            .listener(event -> !(event instanceof HttpRunEvent e && e.type() == RunEventType.HTTP_ENTER
+                    && e.request().getPath().endsWith("skipped")))
+            .buildSuite()
+            .run();
+
+        assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        assertEquals(2, sent.size());
+        for (HttpRequest request : sent) {
+            assertEquals("http://test?two=2", request.getUrlAndPath());
+            assertNull(request.getHeader("X-One"));
+            assertNull(request.getHeader("Cookie"));
+            assertNull(request.getBody());
+        }
+    }
+
     // ========== Match Event Tests ==========
 
     @Test
