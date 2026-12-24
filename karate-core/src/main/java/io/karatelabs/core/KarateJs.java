@@ -439,13 +439,21 @@ public class KarateJs extends KarateJsBase implements PerfContext {
         return result.toString();
     }
 
+    // A builder of its own, so the pending request of the url / method steps is neither read nor changed:
+    // only the current url (when none is given) and charset are taken from it.
     private JavaInvokable http() {
-        return args -> {
-            if (args.length > 0) {
-                http.url(args[0] + "");
-            }
-            return http;
-        };
+        return args -> http.forkNewBuilder()
+                .configSupplier(this::getConfig)
+                .beforeInvoke(this::applyConfigure)
+                .charset(http.getCharset())
+                .url(args.length > 0 ? args[0] + "" : http.getUrl());
+    }
+
+    private void applyConfigure(HttpRequestBuilder builder) {
+        ScenarioRuntime rt = getRuntime();
+        if (rt != null) {
+            rt.getExecutor().applyConfigure(builder, rt.getConfig(), false, true);
+        }
     }
 
     private JavaInvokable readAsString() {

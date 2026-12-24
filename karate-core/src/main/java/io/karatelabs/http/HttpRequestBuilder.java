@@ -55,6 +55,8 @@ public class HttpRequestBuilder implements SimpleObject {
     private Set<Cookie> cookies;
     private String charset;
     private AuthHandler authHandler;
+    private boolean authSet; // auth(...) was called for this request: with no handler, it is sent with no auth
+    private Map<String, Object> authConfig; // a script's auth({...}), made a handler when the request is built
     private OAuth2Token signedWith; // the OAuth2 token generation the last build signed with
     private Built built; // what the last build signed, kept for a handler that signs over the request
     private String retryUntil;
@@ -78,6 +80,8 @@ public class HttpRequestBuilder implements SimpleObject {
         cookies = null;
         // charset stays: it is the configured default (`configure charset`), not one request's state
         authHandler = null;
+        authSet = false;
+        authConfig = null;
         signedWith = null;
         built = null;
         retryUntil = null;
@@ -91,9 +95,11 @@ public class HttpRequestBuilder implements SimpleObject {
     /**
      * Lazily supplies the owning context's {@link io.karatelabs.core.KarateConfig} so every
      * response this builder produces is stamped with conversion-side settings
-     * (strictResponseParsing, xmlNamespaceAware) — including the {@code karate.http()} JS lane, which reaches
-     * {@link #invoke()} without passing through the step executor. Null = no stamping (server
-     * side / bare builders), which leaves the lenient default.
+     * (strictResponseParsing, xmlNamespaceAware), on the step executor's lane and on the
+     * {@code karate.http()} JS lane alike. Null = no stamping (server side / bare builders),
+     * which leaves the lenient default. Request-side configure (cookies, headers, auth) is not
+     * read from here: the step executor adds it to its own builder, and {@link #beforeInvoke}
+     * adds it to a {@code karate.http()} one.
      */
     private java.util.function.Supplier<io.karatelabs.core.KarateConfig> configSupplier;
 
@@ -102,11 +108,25 @@ public class HttpRequestBuilder implements SimpleObject {
         return this;
     }
 
+    private java.util.function.Consumer<HttpRequestBuilder> beforeInvoke;
+
+    /**
+     * Run on this builder by {@link #invoke()}, before the build: {@code karate.http()} sets it,
+     * so a request a script sends gets at send time what a {@code method} step adds from
+     * {@code configure} (cookie jar, cookies, headers, auth). Not run by {@link #build} or
+     * {@link #send}, the step executor's path, and kept across {@link #reset}.
+     */
+    public HttpRequestBuilder beforeInvoke(java.util.function.Consumer<HttpRequestBuilder> beforeInvoke) {
+        this.beforeInvoke = beforeInvoke;
+        return this;
+    }
+
     public HttpRequestBuilder copy() {
         // a copy is a snapshot (retry restores from it): every attempt sends one resolved body
         resolveBody();
         HttpRequestBuilder hrb = new HttpRequestBuilder(client);
         hrb.configSupplier = configSupplier;
+        hrb.beforeInvoke = beforeInvoke;
         hrb.url = url;
         hrb.method = method;
         hrb.paths = paths;
@@ -120,6 +140,8 @@ public class HttpRequestBuilder implements SimpleObject {
         hrb.cookies = cookies == null ? null : new HashSet<>(cookies);
         hrb.charset = charset;
         hrb.authHandler = authHandler;
+        hrb.authSet = authSet;
+        hrb.authConfig = authConfig;
         hrb.retryUntil = retryUntil;
         hrb.hostFromUri = hostFromUri;
         return hrb;
@@ -137,6 +159,8 @@ public class HttpRequestBuilder implements SimpleObject {
         this.cookies = source.cookies;
         this.charset = source.charset;
         this.authHandler = source.authHandler;
+        this.authSet = source.authSet;
+        this.authConfig = source.authConfig;
         this.retryUntil = source.retryUntil;
         this.hostFromUri = source.hostFromUri;
     }
@@ -204,6 +228,9 @@ public class HttpRequestBuilder implements SimpleObject {
     public HttpResponse invoke() {
         HttpRequest request;
         try {
+            if (beforeInvoke != null) {
+                beforeInvoke.accept(this);
+            }
             request = build();
         } catch (RuntimeException e) {
             reset();
@@ -501,9 +528,22 @@ public class HttpRequestBuilder implements SimpleObject {
         return this;
     }
 
+    /** This request's auth, in place of any {@code configure auth}: null sends it with none. */
     public HttpRequestBuilder auth(AuthHandler authHandler) {
         this.authHandler = authHandler;
+        authSet = true;
+        authConfig = null;
         return this;
+    }
+
+    /** True once {@link #auth} was called for this request, with a handler or with null. */
+    public boolean isAuthSet() {
+        return authSet;
+    }
+
+    /** What a script's {@code auth({...})} gave, as {@code configure auth} keeps it, until a handler is set for it. */
+    public Map<String, Object> getAuthConfig() {
+        return authConfig;
     }
 
     /** For the next request only: the client writes its Host from the URI, dropping any Host header set here. */
@@ -675,6 +715,9 @@ public class HttpRequestBuilder implements SimpleObject {
                 }
                 contentType(contentType);
             }
+        }
+        if (authHandler == null && authConfig != null) {
+            authHandler = AuthHandlers.of(authConfig, url, null);
         }
         if (authHandler != null) {
             authHandler.apply(this);
@@ -957,6 +1000,33 @@ public class HttpRequestBuilder implements SimpleObject {
         };
     }
 
+    /**
+     * The JS-facing {@link #auth}: null for no auth, or a map as {@code configure auth} takes.
+     * Digest and NTLM are refused: the client answers their challenge from {@code configure auth}.
+     */
+    private JavaInvokable auth() {
+        return args -> {
+            if (args.length > 0 && (args[0] == null || args[0] instanceof AuthHandler)) {
+                return auth((AuthHandler) args[0]);
+            }
+            if (args.length == 0 || !(args[0] instanceof Map<?, ?> map)) {
+                throw new RuntimeException("auth() needs a map as configure auth takes, or null for no auth");
+            }
+            Object type = map.get("type");
+            if (!(type instanceof String) || !AuthHandlers.supports((String) type)) {
+                throw new RuntimeException("auth() type not supported: " + type);
+            }
+            if ("digest".equals(type) || "ntlm".equals(type)) {
+                throw new RuntimeException("auth() type " + type + " is set with configure auth: the http client answers the challenge");
+            }
+            io.karatelabs.core.KarateConfig config = new io.karatelabs.core.KarateConfig();
+            config.configure("auth", map);
+            auth((AuthHandler) null);
+            authConfig = config.getAuth();
+            return this;
+        };
+    }
+
     @Override
     public Object jsGet(String key) {
         switch (key) {
@@ -984,6 +1054,8 @@ public class HttpRequestBuilder implements SimpleObject {
                 return path();
             case "body":
                 return body();
+            case "auth":
+                return auth();
         }
         // the cases above are only a JS-friendly fast path - anything else falls through to
         // the Java bridge, which reaches the rest of the fluent API (url, contentType,

@@ -119,7 +119,7 @@ class StrictResponseParsingTest {
     @Test
     void strictCoversTheKarateHttpJsLaneForAnyClient() {
         // a CUSTOM HttpClient (here the in-memory test double) is not obliged to stamp the flag,
-        // and karate.http() never passes through the step executor — the shared builder's
+        // and karate.http() never passes through the step executor's send — its builder's
         // config-supplier stamp is what keeps this lane consistent with the method-step lane
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
             HttpResponse response = new HttpResponse();

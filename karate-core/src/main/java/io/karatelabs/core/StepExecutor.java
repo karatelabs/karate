@@ -71,6 +71,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2242,14 +2243,13 @@ public class StepExecutor {
         return runtime.getHttp();
     }
 
-    private void applyCookiesFromMap(Map<?, ?> cookieMap) {
+    private static void applyCookiesFromMap(HttpRequestBuilder http, Map<?, ?> cookieMap) {
         for (Map.Entry<?, ?> entry : cookieMap.entrySet()) {
-            http().cookie(entry.getKey().toString(), entry.getValue().toString());
+            http.cookie(entry.getKey().toString(), entry.getValue().toString());
         }
     }
 
-    private AuthHandler buildAuthHandler(KarateConfig config) {
-        Map<String, Object> auth = config.getAuth();
+    private AuthHandler buildAuthHandler(Map<String, Object> auth, String url) {
         if (auth == null || auth.isEmpty()) {
             return null;
         }
@@ -2259,9 +2259,9 @@ public class StepExecutor {
             return null;
         }
         if ("oauth2".equals(type)) {
-            return oauth2Handler(auth, http().getUrl());
+            return oauth2Handler(auth, url);
         }
-        return AuthHandlers.of(auth, http().getUrl(), null);
+        return AuthHandlers.of(auth, url, null);
     }
 
     // without a Suite, the last OAuth2 handler this scenario built, reused while its settings are unchanged
@@ -2454,7 +2454,7 @@ public class StepExecutor {
         // read when the request is built, so a `set` or JS assignment to it between `request`
         // and `method` is sent - the pattern of a body declared once in a Background and changed
         // per Scenario. Its embedded expressions are resolved then, onto a copy (resolveLive), by
-        // whichever path builds the request (`method`, karate.http()). Any other body - a literal
+        // whichever step builds the request (`method`, `soap action`). Any other body - a literal
         // the step wrote, a call / $ / get result - is resolved now, as before, and only once.
         Object body = evalKarateExpression(expr, null, true);
         if (body instanceof LiveValue live) {
@@ -2565,7 +2565,7 @@ public class StepExecutor {
         // what the steps set, which every retry starts from
         String retryUntil = http().getRetryUntil();
         HttpRequestBuilder steps = retryUntil == null ? null : http().copy();
-        applyConfigure(config, soap12);
+        applyConfigure(http(), config, soap12, false);
 
         // Get perf event name before request (if in perf mode)
         String perfEventName = null;
@@ -2643,14 +2643,46 @@ public class StepExecutor {
         }
     }
 
-    /** Adds to the request what {@code configure} holds now: stored cookies, cookies, headers and auth. */
+    // set while this thread applies configure: a karate.http() call a headers or cookies function makes is sent as built
+    private static final ThreadLocal<Boolean> APPLYING_CONFIGURE = new ThreadLocal<>();
+
+    /**
+     * Adds to {@code http} what {@code configure} holds now: stored cookies, cookies, headers and auth.
+     * {@code scripted} is a request {@code karate.http()} built, which keeps what its script set: a header over a
+     * configured one of that name, and its own {@code auth(...)} or {@code Authorization} header in place of the
+     * configured auth. Nothing is added to one sent while configure is being applied on this thread.
+     */
+    void applyConfigure(HttpRequestBuilder http, KarateConfig config, boolean soap12, boolean scripted) {
+        boolean nested = APPLYING_CONFIGURE.get() != null;
+        if (scripted && nested) {
+            return;
+        }
+        APPLYING_CONFIGURE.set(Boolean.TRUE);
+        try {
+            addConfigured(http, config, soap12, scripted);
+        } finally {
+            if (!nested) {
+                APPLYING_CONFIGURE.remove();
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
-    private void applyConfigure(KarateConfig config, boolean soap12) {
+    private void addConfigured(HttpRequestBuilder http, KarateConfig config, boolean soap12, boolean scripted) {
+        Set<String> scriptHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        if (scripted) {
+            // read before a build below adds a Content-Type or Cookie of its own
+            scriptHeaders.addAll(http.getHeaders().keySet());
+            if (http.getAuthConfig() != null) {
+                http.auth(buildAuthHandler(http.getAuthConfig(), http.getUrl()));
+            }
+        }
+
         // Apply cookies from the cookie jar (V1 compatibility: auto-send responseCookies)
         // Use the full cookie map to preserve the wrap flag from Set-Cookie parsing
         if (config.isCookieJarEnabled()) {
             for (Map<String, Object> cookie : runtime.getCookieJar().values()) {
-                http().cookie(cookie);
+                http.cookie(cookie);
             }
         }
 
@@ -2660,33 +2692,44 @@ public class StepExecutor {
             // Call function to get cookies dynamically
             Object result = cookiesFn.call(null);
             if (result instanceof Map<?, ?> cookieMap) {
-                applyCookiesFromMap(cookieMap);
+                applyCookiesFromMap(http, cookieMap);
             }
         } else if (configCookies instanceof Map<?, ?> cookieMap) {
-            applyCookiesFromMap((Map<?, ?>) resolveLive(cookieMap));
+            applyCookiesFromMap(http, (Map<?, ?>) resolveLive(cookieMap));
         }
 
         // Apply configured headers - may be a Map or a JsCallable
         Object configHeaders = config.getHeaders();
+        Map<String, Object> headers = null;
         if (configHeaders instanceof JavaCallable headersFn) {
             // Build request first so function can access current state (for signing etc.)
-            HttpRequest request = http().build();
+            HttpRequest request = http.build();
             Object result = headersFn.call(null, request);
             if (result instanceof Map<?, ?> headersMap) {
-                http().headers((Map<String, Object>) headersMap);
+                headers = (Map<String, Object>) headersMap;
             }
         } else if (configHeaders instanceof Map<?, ?> headersMap) {
-            http().headers((Map<String, Object>) resolveLive(headersMap));
+            headers = (Map<String, Object>) resolveLive(headersMap);
+        }
+        if (headers != null) {
+            if (!scriptHeaders.isEmpty()) {
+                headers = new LinkedHashMap<>(headers);
+                headers.keySet().removeIf(scriptHeaders::contains);
+            }
+            http.headers(headers);
         }
         if (soap12) {
             // SOAP 1.2 carries the action in the Content-Type, whichever source set the header
-            http().removeHeader("SOAPAction");
+            http.removeHeader("SOAPAction");
         }
 
         // Apply configured auth handler
-        AuthHandler authHandler = buildAuthHandler(config);
+        if (scripted && (http.isAuthSet() || scriptHeaders.contains("Authorization"))) {
+            return;
+        }
+        AuthHandler authHandler = buildAuthHandler(config.getAuth(), http.getUrl());
         if (authHandler != null) {
-            http().auth(authHandler);
+            http.auth(authHandler);
         }
     }
 
@@ -2750,7 +2793,7 @@ public class StepExecutor {
                     }
                 }
                 http().restoreFrom(steps.copy());
-                applyConfigure(config, soap12);
+                applyConfigure(http(), config, soap12, false);
             }
 
             // One build per attempt serves the HTTP_ENTER event and the call (method already set in doMethod)

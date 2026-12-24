@@ -1928,17 +1928,19 @@ class StepHttpTest {
     }
 
     @Test
-    void testRequestVariableResolvedWhenSentByKarateHttp() {
-        // a live body is resolved by whichever path builds the request, karate.http() included
+    void testRequestVariableStaysWithTheMethodStepAcrossKarateHttp() {
+        // karate.http() builds a request of its own: the live body waits for the method step
         ScenarioRuntime sr = run(echoBody(), """
             * url 'http://test'
             * def who = 'Alice'
             * def form = { a: 1 }
             * form.name = '#(who)'
             * request form
+            * def res = karate.http().post({ b: 1 })
+            * match res.body == { b: 1 }
             * set form.a = 2
-            * def res = karate.http().post()
-            * match res.body == { a: 2, name: 'Alice' }
+            * method post
+            * match response == { a: 2, name: 'Alice' }
             * assert form.name == '#' + '(who)'
             """);
         assertPassed(sr);

@@ -182,8 +182,12 @@ class AwsSigV4WireTest {
     }
 
     static String signature(String canonical, String amzDate, String day, String region, String service) {
+        return signature(SECRET, canonical, amzDate, day, region, service);
+    }
+
+    static String signature(String secret, String canonical, String amzDate, String day, String region, String service) {
         String scope = day + "/" + region + "/" + service + "/aws4_request";
-        byte[] key = ("AWS4" + SECRET).getBytes(StandardCharsets.ISO_8859_1);
+        byte[] key = ("AWS4" + secret).getBytes(StandardCharsets.ISO_8859_1);
         for (String part : new String[]{day, region, service, "aws4_request"}) {
             key = hmac(key, part);
         }
@@ -1325,10 +1329,70 @@ class AwsSigV4WireTest {
     }
 
     @Test
-    @Disabled("karate.http() does not apply configure auth")
     void q1_karate_http_lane_uses_configure_auth() {
-        run("execute-api", null, "* def r = karate.http('BASE/items').get()\n");
-        check(1, AS_SENT);
+        signedOnTheWire(1, "* def r = karate.http('BASE/items').get()\n");
+    }
+
+    @Test
+    void q1b_karate_http_lane_signs_configured_headers_and_cookies() {
+        signedOnTheWire(4, """
+                * url 'BASE/login'
+                * method get
+                * configure cookies = { one: '1', two: 'a b' }
+                * configure headers = { 'X-One': '1', 'x-two': ['2', '3'] }
+                * def r = karate.http('BASE/items').param('q', 'a b').header('X-Script', 's').get()
+                * configure headers = function(request){ return { 'X-Url': request.url, 'X-Method': request.method } }
+                * def r = karate.http('BASE/items').post({ a: 1 })
+                * def r = karate.http('BASE/items').formField('a', 'b c').post()
+                """);
+        assertTrue(signedHeaders(1).containsAll(List.of("cookie", "x-one", "x-two", "x-script")), wire(1, "authorization"));
+        assertTrue(wire(1, "cookie").contains("sid=abc123") && wire(1, "cookie").contains("one=1"), wire(1, "cookie"));
+        assertTrue(signedHeaders(2).containsAll(List.of("cookie", "x-url", "x-method", "content-type")), wire(2, "authorization"));
+        assertEquals("POST", wire(2, "x-method"));
+        assertTrue(signedHeaders(3).contains("x-url"), wire(3, "authorization"));
+    }
+
+    @Test
+    void q1c_karate_http_lane_auth_null_sends_no_authorization() {
+        run("execute-api", null, """
+                * configure headers = { 'X-One': '1' }
+                * def r = karate.http('BASE/items').auth(null).get()
+                """);
+        assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        assertEquals(1, received.size());
+        assertEquals(List.of(), received.get(0).values("authorization"));
+        assertEquals(List.of(), received.get(0).values("x-amz-date"));
+        assertEquals("1", wire(0, "x-one"));
+    }
+
+    @Test
+    void q1d_karate_http_lane_auth_map_signs_with_its_own_key() {
+        String other = "OTHERrXUtnFEMI/K7MDENG+bPxRfiCYOTHERKEY";
+        run("execute-api", null, """
+                * configure headers = { 'X-One': '1' }
+                * def other = { type: 'aws', accessKey: 'AKIDOTHER', secretKey: '%s', region: 'eu-west-1', service: 's3' }
+                * def r = karate.http('BASE/items').auth(other).put({ a: 1 })
+                """.formatted(other));
+        assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        assertEquals(1, received.size());
+        Wire w = received.get(0);
+        assertEquals(1, w.values("authorization").size());
+        Matcher m = AUTH.matcher(w.first("authorization"));
+        assertTrue(m.matches(), w.first("authorization"));
+        assertEquals(List.of("AKIDOTHER", "eu-west-1", "s3"), List.of(m.group(1), m.group(3), m.group(4)));
+        List<String> signed = List.of(m.group(5).split(";"));
+        assertTrue(signed.contains("x-one"), w.first("authorization"));
+        assertEquals(signature(other, canonicalRequest(w, "s3", signed, AS_SENT), w.first("x-amz-date"), m.group(2), "eu-west-1", "s3"),
+                m.group(6));
+    }
+
+    @Test
+    void q1e_karate_http_lane_authorization_header_is_sent_as_set() {
+        run("execute-api", null, "* def r = karate.http('BASE/items').header('Authorization', 'Custom abc').get()\n");
+        assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        assertEquals(1, received.size());
+        assertEquals("Custom abc", wire(0, "authorization"), "sent as set, once");
+        assertEquals(List.of(), received.get(0).values("x-amz-date"));
     }
 
     @Test
