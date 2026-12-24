@@ -1626,17 +1626,15 @@ class JsArrayPrototype extends Prototype {
     private Object withMethod(Context context, Object[] args) {
         List<Object> thisArray = rawList(context);
         int size = thisArray.size();
-        if (size == 0 || args.length < 2) {
-            return new JsArray(new ArrayList<>(thisArray));
-        }
-        int index = argInt(args[0], context);
+        int index = hasArg(args, 0) ? argInt(args[0], context) : 0;
+        if (context instanceof CoreContext cc && cc.isError()) return Terms.UNDEFINED;
         if (index < 0) {
             index = size + index;
         }
         if (index < 0 || index >= size) {
-            return new JsArray(new ArrayList<>(thisArray));
+            throw JsErrorException.rangeError("Invalid index : " + Terms.toStringCoerce(args.length > 0 ? args[0] : 0, null));
         }
-        Object value = args[1];
+        Object value = args.length > 1 ? args[1] : Terms.UNDEFINED;
         // Create a copy of the original array
         List<Object> result = new ArrayList<>(size);
         for (int i = 0; i < size; i++) { // a hole, or an index gone since `size` was read, is undefined

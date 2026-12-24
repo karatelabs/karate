@@ -329,9 +329,6 @@ class JsArrayTest extends EvalBase {
         // with() tests
         match(eval("[1, 2, 3, 4].with(1, 'a')"), "[1, 'a', 3, 4]");
         match(eval("[1, 2, 3, 4].with(-1, 'a')"), "[1, 2, 3, 'a']");
-        match(eval("[1, 2, 3, 4].with(10, 'a')"), "[1, 2, 3, 4]"); // index out of bounds, returns copy
-        match(eval("[1, 2, 3, 4].with(-10, 'a')"), "[1, 2, 3, 4]"); // negative index out of bounds
-        match(eval("[].with(0, 'a')"), "[]"); // empty array returns copy
         // indexOf with fromIndex
         assertEquals(1, eval("[1, 2, 3, 2].indexOf(2)"));
         assertEquals(3, eval("[1, 2, 3, 2].indexOf(2, 2)"));
@@ -741,6 +738,18 @@ class JsArrayTest extends EvalBase {
     void testOwnNullElementShadowsAnInheritedIndex() {
         assertEquals(true, eval("Array.prototype[0] = 7; var r = [null].pop(); delete Array.prototype[0]; r === null"));
         assertEquals(true, eval("Array.prototype[0] = 7; var r = [null, 1].reverse()[1]; delete Array.prototype[0]; r === null"));
+    }
+
+    @Test
+    void testWithOutOfRangeIndexOrMissingValue() {
+        for (String call : List.of("[1, 2].with(2, 'a')", "[1, 2].with(-3, 'a')", "[].with(0, 'a')",
+                "[1, 2].with(Infinity, 'a')", "[1, 2].with(-Infinity, 'a')")) {
+            assertEquals("RangeError", eval("try { " + call + "; 'none' } catch (e) { e.name }"), call);
+        }
+        assertEquals("a", eval("[1, 2].with(-2, 'a')[0]"));
+        assertEquals("2 true", eval("var a = [1, 2].with(0); a.length + ' ' + (a[0] === undefined)"));
+        assertEquals(true, eval("[1, 2].with()[0] === undefined"));
+        assertEquals("boom", eval("try { [].with({ valueOf() { throw 'boom' } }, 1) } catch (e) { e }"));
     }
 
 }

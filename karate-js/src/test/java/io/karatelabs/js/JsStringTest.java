@@ -425,6 +425,20 @@ class JsStringTest extends EvalBase {
     }
 
     @Test
+    void testNullPatternIsTheStringNull() {
+        assertEquals(List.of("x", "x"), eval("'xnullx'.split(null)"));
+        assertEquals(List.of("xnullx"), eval("'xnullx'.split(undefined)"));
+        assertEquals(1, eval("'anull'.search(null)"));
+        assertEquals(-1, eval("'abc'.search(null)"));
+        assertEquals(0, eval("'anull'.search(undefined)"));
+        assertEquals("null", eval("'anull'.match(null)[0]"));
+        assertEquals(true, eval("'abc'.match(null) === null"));
+        assertEquals("", eval("'anull'.match(undefined)[0]"));
+        assertEquals("1,5", eval("Array.from('anullnull'.matchAll(null)).map(m => m.index).join()"));
+        assertEquals(3, eval("Array.from('ab'.matchAll(undefined)).length"));
+    }
+
+    @Test
     void testSplitLimitCoercion() {
         assertEquals(List.of(), eval("'a,b,c'.split(',', null)"));
         assertEquals(List.of("a", "b", "c"), eval("'a,b,c'.split(',', undefined)"));

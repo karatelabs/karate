@@ -169,7 +169,7 @@ class JsStringPrototype extends Prototype {
         //   str.split(sep) → literal match on sep (NOT a regex)
         //   str.split(/re/) → regex match
         //   limit (arg[1]) if provided truncates the result
-        if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) {
+        if (!hasArg(args, 0)) {
             JsArray single = new JsArray(new ArrayList<>(1));
             single.list.add(s);
             return single;
@@ -596,7 +596,7 @@ class JsStringPrototype extends Prototype {
 
     private Object match(Context context, Object[] args) {
         String s = thisString(context, "match");
-        if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) {
+        if (!hasArg(args, 0)) {
             return List.of("");
         }
         JsRegex regex = (args[0] instanceof JsRegex r) ? r : new JsRegex(argString(args, 0, context));
@@ -608,7 +608,7 @@ class JsStringPrototype extends Prototype {
         // Spec: if regexp is a RegExp object, it must have the global flag.
         // Otherwise we coerce to a global RegExp (string-source patterns are auto-g).
         final JsRegex regex;
-        if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) {
+        if (!hasArg(args, 0)) {
             regex = new JsRegex("", "g");
         } else if (args[0] instanceof JsRegex r) {
             if (!r.global) {
@@ -687,7 +687,7 @@ class JsStringPrototype extends Prototype {
 
     private Object search(Context context, Object[] args) {
         String s = thisString(context, "search");
-        if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) {
+        if (!hasArg(args, 0)) {
             return 0;
         }
         JsRegex regex = (args[0] instanceof JsRegex r) ? r : new JsRegex(argString(args, 0, context));
