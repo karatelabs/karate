@@ -147,11 +147,55 @@ public class OAuth1AuthHandler implements AuthHandler {
             }
         }
         builder.url(url);
-        String contentType = builder.getContentType();
+        byte[] body = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
+        Placed placed = place(builder.getMethod(), builder.getUri(), builder.getContentType(), body);
+        if (placed.body() != null) {
+            builder.body(placed.body());
+        }
+        if (placed.authorization() != null) {
+            builder.header("Authorization", placed.authorization());
+        }
+        if (placed.query() != null) {
+            builder.url(withQuery(url, placed.query()));
+        }
+    }
+
+    @Override
+    public boolean signsRequest() {
+        return true;
+    }
+
+    @Override
+    public void resign(HttpRequest request) {
+        request.removeHeader("Authorization");
+        String url = request.getUrlAndPath();
+        for (String name : PROTOCOL_PARAMS) {
+            url = JwtAuthHandler.withoutParam(url, name);
+        }
+        byte[] body = request.getBody() == null ? new byte[0] : request.getBody();
+        Placed placed = place(request.getMethod(), url, request.getContentType(), body);
+        if (placed.body() != null) {
+            request.setBody(placed.body());
+        }
+        if (placed.authorization() != null) {
+            request.putHeader("Authorization", placed.authorization());
+        }
+        request.setUrlAsSent(placed.query() == null ? url : withQuery(url, placed.query()));
+    }
+
+    /**
+     * Where the signed protocol params go: the header, or for {@code addParamsTo: 'query'} the form body or the query.
+     * {@code body} is not null when the body sent is not the one given: its stale protocol params are gone.
+     */
+    private record Placed(String authorization, byte[] body, String query) {
+    }
+
+    /** Signs a request to {@code uri}, which carries no protocol param, and says where the new ones go. */
+    private Placed place(String method, String uri, String contentType, byte[] body) {
         String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
         boolean form = type.startsWith("application/x-www-form-urlencoded");
-        byte[] body = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
         List<String> formPairs = new ArrayList<>();
+        byte[] stripped = null;
         if (form) {
             String text = new String(body, StandardCharsets.UTF_8);
             for (String pair : text.split("&")) {
@@ -160,18 +204,16 @@ public class OAuth1AuthHandler implements AuthHandler {
                 }
             }
             if (!String.join("&", formPairs).equals(text)) {
-                builder.body(String.join("&", formPairs).getBytes(StandardCharsets.UTF_8));
+                stripped = String.join("&", formPairs).getBytes(StandardCharsets.UTF_8);
             }
         }
         List<String[]> bodyParams = new ArrayList<>();
         formPairs.forEach(pair -> bodyParams.add(decodePair(pair)));
         // the body hash extension: not for a form body, nor a multipart one, which postman-runtime does not hash
         byte[] hashed = form || type.startsWith("multipart/") ? null : body;
-        String method = builder.getMethod();
-        Signed signed = sign(method, builder.getUri(), bodyParams, hashed);
+        Signed signed = sign(method, uri, bodyParams, hashed);
         if (!query) {
-            builder.header("Authorization", signed.authorization());
-            return;
+            return new Placed(signed.authorization(), stripped, null);
         }
         List<String> encoded = new ArrayList<>();
         for (String[] param : signed.params()) {
@@ -183,14 +225,16 @@ public class OAuth1AuthHandler implements AuthHandler {
         }
         if (form && (method.contains("POST") || method.contains("PUT"))) {
             formPairs.addAll(encoded);
-            builder.body(String.join("&", formPairs).getBytes(StandardCharsets.UTF_8));
-        } else {
-            int hash = url.indexOf('#');
-            String fragment = hash < 0 ? "" : url.substring(hash);
-            String base = hash < 0 ? url : url.substring(0, hash);
-            builder.url(base + (base.indexOf('?') < 0 ? "?" : base.endsWith("?") || base.endsWith("&") ? "" : "&")
-                    + String.join("&", encoded) + fragment);
+            return new Placed(null, String.join("&", formPairs).getBytes(StandardCharsets.UTF_8), null);
         }
+        return new Placed(null, stripped, String.join("&", encoded));
+    }
+
+    private static String withQuery(String url, String query) {
+        int hash = url.indexOf('#');
+        String fragment = hash < 0 ? "" : url.substring(hash);
+        String base = hash < 0 ? url : url.substring(0, hash);
+        return base + (base.indexOf('?') < 0 ? "?" : base.endsWith("?") || base.endsWith("&") ? "" : "&") + query + fragment;
     }
 
     private static final Pattern EQUALS = Pattern.compile("=");

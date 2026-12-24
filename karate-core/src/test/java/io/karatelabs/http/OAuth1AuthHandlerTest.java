@@ -394,6 +394,12 @@ class OAuth1AuthHandlerTest {
     }
 
     static HttpResponse send(String method, Map<String, Object> config, Consumer<HttpRequestBuilder> setup) throws Exception {
+        return send(method, config, setup, null);
+    }
+
+    /** {@code change} is what an HTTP_ENTER listener does: it gets the built request before it is sent. */
+    static HttpResponse send(String method, Map<String, Object> config, Consumer<HttpRequestBuilder> setup,
+                             Consumer<HttpRequest> change) throws Exception {
         try (HttpClient client = new ApacheHttpClient()) {
             HttpRequestBuilder http = new HttpRequestBuilder(client);
             Map<String, Object> full = config("consumerKey", "key!", "consumerSecret", CONSUMER_SECRET, "token", "tok en",
@@ -408,7 +414,12 @@ class OAuth1AuthHandlerTest {
             if (setup != null) {
                 setup.accept(http);
             }
-            return http.invoke();
+            if (change == null) {
+                return http.invoke();
+            }
+            HttpRequest request = http.build();
+            change.accept(request);
+            return http.send(request);
         }
     }
 
@@ -441,6 +452,45 @@ class OAuth1AuthHandlerTest {
     void wrongSecretIsRefused() throws Exception {
         HttpResponse response = send("GET", config("consumerSecret", "wrong"), null);
         assertEquals(401, response.getStatus());
+    }
+
+    @Test
+    void serverVerifiesARequestChangedAfterTheBuild() throws Exception {
+        for (String method : List.of("HMAC-SHA1", "RSA-SHA256", "PLAINTEXT")) {
+            for (String to : List.of("header", "query")) {
+                Map<String, Object> config = config("signatureMethod", method, "addParamsTo", to, "includeBodyHash", true);
+                String on = method + " " + to;
+                HttpResponse response = send("GET", config, null, r -> r.getParams().put("filter", List.of("changed", "x y")));
+                assertEquals(200, response.getStatus(), on + " param: " + response.getBodyString());
+                assertTrue(response.getRequest().getUrlAndPath().contains("filter=changed&filter=x%20y"), response.getRequest().getUrlAndPath());
+                response = send("GET", config, null, r -> r.setUrl(baseUrl + "/api/other?a=1"));
+                assertEquals(200, response.getStatus(), on + " url: " + response.getBodyString());
+                response = send("GET", config, null, r -> r.setMethod("DELETE"));
+                assertEquals(200, response.getStatus(), on + " method: " + response.getBodyString());
+                response = send("POST", config, b -> b.formField("name", "before"),
+                        r -> r.setBody("name=after&more=a+b".getBytes(StandardCharsets.UTF_8)));
+                assertEquals(200, response.getStatus(), on + " form: " + response.getBodyString());
+                assertTrue(new String(response.getRequest().getBody(), StandardCharsets.UTF_8).startsWith("name=after&more=a+b"));
+                // a form's params move with the method: the body for a POST, the query for a GET
+                response = send("POST", config, b -> b.formField("name", "x"), r -> r.setMethod("GET"));
+                assertEquals(200, response.getStatus(), on + " form to get: " + response.getBodyString());
+                assertEquals("name=x", new String(response.getRequest().getBody(), StandardCharsets.UTF_8));
+                response = send("PUT", config, b -> b.bodyJson("{\"a\":1}"), r -> r.getBody()[2] = 'b');
+                assertEquals(200, response.getStatus(), on + " body hash: " + response.getBodyString());
+                response = send("PUT", config, b -> b.bodyJson("{\"a\":1}"), r -> r.putHeader("X-New", "n"));
+                assertEquals(200, response.getStatus(), on + " header: " + response.getBodyString());
+            }
+        }
+    }
+
+    @Test
+    void anAuthorizationSetAfterTheBuildIsSentAsSet() throws Exception {
+        HttpResponse response = send("GET", config(), null, r -> {
+            r.putHeader("Authorization", "Custom abc");
+            r.getParams().put("filter", List.of("changed"));
+        });
+        assertEquals(List.of("Custom abc"), response.getRequest().getHeaderValues("Authorization"));
+        assertTrue(response.getRequest().getUrlAndPath().contains("filter=changed"));
     }
 
 }

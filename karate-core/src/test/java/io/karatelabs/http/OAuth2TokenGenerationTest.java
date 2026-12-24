@@ -75,4 +75,29 @@ class OAuth2TokenGenerationTest {
         assertEquals(2, fetches.get(), "the late 401 was for the first generation, so the renewed token stands");
     }
 
+    @Test
+    void a401ForATokenPutInPlaceOfTheHandlersKeepsTheCachedToken() throws Exception {
+        server = HttpServer.start(0, request -> {
+            if (request.pathMatches("/token")) {
+                fetches.incrementAndGet();
+                return HttpResponse.json("{\"access_token\":\"cached\",\"expires_in\":3600}");
+            }
+            return HttpResponse.text("Bearer cached".equals(request.getHeader("Authorization")) ? 200 : 401, "");
+        });
+        String base = "http://localhost:" + server.getPort();
+        Map<String, Object> config = new HashMap<>();
+        config.put("url", base + "/token");
+        config.put("client_id", "app");
+        config.put("client_secret", "s3c");
+        OAuth2AuthHandler handler = new ClientCredentialsAuthHandler(config);
+        try (HttpClient client = new ApacheHttpClient()) {
+            HttpRequestBuilder http = new HttpRequestBuilder(client).url(base + "/api").method("get").auth(handler);
+            HttpRequest request = http.build();
+            request.putHeader("Authorization", "Bearer other"); // as an HTTP_ENTER listener does
+            assertEquals(401, http.send(request).getStatus());
+            assertEquals(200, http.url(base + "/api").auth(handler).invoke("get").getStatus());
+        }
+        assertEquals(1, fetches.get(), "the 401 was for the other token, so the cached one stands");
+    }
+
 }

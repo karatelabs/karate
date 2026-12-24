@@ -38,6 +38,22 @@ public interface AuthHandler {
     }
 
     /**
+     * True when what {@link #apply} adds is computed over the request (its method, URL, headers or body), so a change
+     * to the built request before it is sent calls {@link #resign}.
+     */
+    default boolean signsRequest() {
+        return false;
+    }
+
+    /**
+     * Signs {@code request} again, in place, replacing what {@link #apply} added: called before a request that is no
+     * longer the one {@link #apply} signed is sent. Not called when it is the {@code Authorization} header that
+     * changed, which is sent as set.
+     */
+    default void resign(HttpRequest request) {
+    }
+
+    /**
      * Applies this handler for a curl preview when {@link #toCurlPreview} gives no argument: nothing sent, nothing
      * signed, a placeholder where a computed credential goes.
      */

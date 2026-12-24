@@ -34,6 +34,7 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -74,23 +75,42 @@ public class HawkAuthHandler implements AuthHandler {
     }
 
     @Override
+    public boolean signsRequest() {
+        return signs();
+    }
+
+    private boolean signs() {
+        return !text("authId").isEmpty() && !text("authKey").isEmpty();
+    }
+
+    @Override
     public void apply(HttpRequestBuilder builder) {
-        String id = text("authId");
-        String key = text("authKey");
-        if (id.isEmpty() || key.isEmpty()) {
+        if (!signs()) {
             return;
         }
         builder.removeHeader("Authorization");
-        String hash = null;
-        if (truthy(config.get("includePayloadHash"))) {
-            String contentType = builder.getContentType();
-            byte[] body = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
-            boolean multipart = contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("multipart/");
-            if (body.length > 0 && !multipart) {
-                hash = payloadHash(text("algorithm"), contentType, body);
-            }
-        }
+        String hash = hash(builder.getContentType(), () -> builder.getBody() == null ? null : Json.toBytes(builder.getBody()));
         builder.header("Authorization", header(builder.getMethod(), builder.getUri(), hash));
+    }
+
+    @Override
+    public void resign(HttpRequest request) {
+        if (!signs()) {
+            return;
+        }
+        request.removeHeader("Authorization");
+        String hash = hash(request.getContentType(), request::getBody);
+        request.putHeader("Authorization", header(request.getMethod(), request.getUrlAndPath(), hash));
+    }
+
+    /** The payload hash when {@code includePayloadHash} asks for one and there is a body that is not multipart, else null. */
+    private String hash(String contentType, Supplier<byte[]> body) {
+        if (!truthy(config.get("includePayloadHash"))) {
+            return null;
+        }
+        byte[] bytes = body.get();
+        boolean multipart = contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("multipart/");
+        return bytes == null || bytes.length == 0 || multipart ? null : payloadHash(text("algorithm"), contentType, bytes);
     }
 
     private static final Pattern BACKSLASH = Pattern.compile("\\\\");

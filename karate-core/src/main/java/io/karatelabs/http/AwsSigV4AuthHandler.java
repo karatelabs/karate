@@ -109,20 +109,54 @@ public class AwsSigV4AuthHandler implements AuthHandler {
     @Override
     public void apply(HttpRequestBuilder builder) {
         URI uri = URI.create(builder.getUri());
-        String host = uri.getPort() == -1 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
-        builder.header("Host", host);
+        builder.header("Host", host(uri));
         Map<String, List<String>> headers = new LinkedHashMap<>();
         for (String name : builder.getHeaders().keySet()) {
-            List<String> values = builder.getHeaderValues(name);
+            headers.put(name, builder.getHeaderValues(name));
+        }
+        byte[] payload = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
+        sign(builder.getMethod(), uri, headers, payload).headers().forEach(builder::header);
+    }
+
+    @Override
+    public boolean signsRequest() {
+        return true;
+    }
+
+    @Override
+    public void resign(HttpRequest request) {
+        URI uri = URI.create(request.getUrlAndPath());
+        replace(request, "Host", host(uri));
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        request.getHeaders().forEach((name, values) -> {
+            if (values != null && !values.isEmpty()) { // the client sends none for these
+                headers.put(name, values);
+            }
+        });
+        byte[] payload = request.getBody() == null ? new byte[0] : request.getBody();
+        sign(request.getMethod(), uri, headers, payload).headers().forEach((name, value) -> replace(request, name, value));
+    }
+
+    // every spelling of the name goes: one a listener put would be sent beside the signed header
+    private static void replace(HttpRequest request, String name, String value) {
+        if (request.getHeaders() != null) {
+            request.getHeaders().keySet().removeIf(name::equalsIgnoreCase);
+        }
+        request.putHeader(name, value);
+    }
+
+    private static String host(URI uri) {
+        return uri.getPort() == -1 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
+    }
+
+    private Signed sign(String method, URI uri, Map<String, List<String>> headers, byte[] payload) {
+        headers.forEach((name, values) -> {
             // the client writes a header as ISO-8859-1, so a wider value would be sent as '??'
             if (!UNSIGNED_HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !values.stream().allMatch(AwsSigV4AuthHandler::ascii)) {
                 throw new RuntimeException("auth type 'aws' cannot sign header '" + name + "': the value is not ASCII");
             }
-            headers.put(name, values);
-        }
-        byte[] payload = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
-        Signed signed = sign(builder.getMethod(), uri.getRawPath(), uri.getRawQuery(), headers, payload);
-        signed.headers().forEach(builder::header);
+        });
+        return sign(method, uri.getRawPath(), uri.getRawQuery(), headers, payload);
     }
 
     private static boolean ascii(String value) {

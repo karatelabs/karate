@@ -149,6 +149,11 @@ public class HttpRequest implements SimpleObject {
         paramsInUrl();
     }
 
+    /** Replaces the URL sent, for a signer that rewrote its query: the path and the params stay as they are. */
+    void setUrlAsSent(String url) {
+        urlAndPath = url;
+    }
+
     private static Map<String, List<String>> copyOf(Map<String, List<String>> params) {
         Map<String, List<String>> copy = new LinkedHashMap<>();
         if (params != null) {

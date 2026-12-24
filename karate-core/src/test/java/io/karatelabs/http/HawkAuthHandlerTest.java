@@ -23,6 +23,7 @@
  */
 package io.karatelabs.http;
 
+import io.karatelabs.core.InMemoryHttpClient;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -30,6 +31,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,6 +100,54 @@ class HawkAuthHandlerTest {
                 "includePayloadHash", true)).apply(builder);
         assertTrue(builder.getHeader("Authorization").contains("hash=\"Yi9LfIIFRtBEPt74PVmbTF/xVAwPn7ub15ePICfgnuY=\""));
         assertTrue(builder.getHeader("Authorization").endsWith("mac=\"aSe1DERmZuRl3pI36/9BdZmnErTw3sNzOOAUlfeKjVw=\""));
+    }
+
+    // what an HTTP_ENTER listener does: the built request changes before it is sent
+
+    @Test
+    void aRequestChangedAfterTheBuildIsSignedAgain() {
+        HawkAuthHandler hawk = new HawkAuthHandler(config("timestamp", "1353832234", "nonce", "j4h3g2", "includePayloadHash", true));
+        HttpRequestBuilder http = new HttpRequestBuilder(new InMemoryHttpClient()).url("http://example.com:8000/resource/1")
+                .param("a", "1").method("POST").header("Content-Type", "text/plain").body("before").auth(hawk);
+        HttpRequest request = http.build();
+        String built = request.getHeader("Authorization");
+        assertEquals(hawk.header("POST", "http://example.com:8000/resource/1?a=1",
+                HawkAuthHandler.payloadHash("sha256", "text/plain", "before".getBytes(StandardCharsets.UTF_8))), built);
+        request.setMethod("PUT");
+        request.getParams().put("a", List.of("2"));
+        request.setBody("after".getBytes(StandardCharsets.UTF_8));
+        http.send(request);
+        assertEquals(List.of(hawk.header("PUT", "http://example.com:8000/resource/1?a=2",
+                HawkAuthHandler.payloadHash("sha256", "text/plain", "after".getBytes(StandardCharsets.UTF_8)))),
+                request.getHeaderValues("Authorization"));
+        assertNotEquals(built, request.getHeader("Authorization"));
+    }
+
+    @Test
+    void aBodyChangedInPlaceAfterTheBuildIsHashedAgain() {
+        HawkAuthHandler hawk = new HawkAuthHandler(config("timestamp", "1353832234", "nonce", "j4h3g2", "includePayloadHash", true));
+        HttpRequestBuilder http = new HttpRequestBuilder(new InMemoryHttpClient()).url("http://example.com:8000/resource/1")
+                .method("POST").header("Content-Type", "text/plain").body("before").auth(hawk);
+        HttpRequest request = http.build();
+        request.getBody()[0] = 'B';
+        http.send(request);
+        assertEquals(hawk.header("POST", "http://example.com:8000/resource/1",
+                HawkAuthHandler.payloadHash("sha256", "text/plain", "Before".getBytes(StandardCharsets.UTF_8))), request.getHeader("Authorization"));
+    }
+
+    @Test
+    void anUnchangedRequestKeepsItsNonceAndAnAuthorizationSetAfterTheBuildIsSentAsSet() {
+        HawkAuthHandler hawk = new HawkAuthHandler(config());
+        HttpRequestBuilder http = new HttpRequestBuilder(new InMemoryHttpClient());
+        HttpRequest request = http.url("http://h.test/a").method("GET").auth(hawk).build();
+        String built = request.getHeader("Authorization");
+        http.send(request);
+        assertEquals(built, request.getHeader("Authorization"));
+        request = http.url("http://h.test/a").method("GET").auth(hawk).build();
+        request.putHeader("Authorization", "Custom abc");
+        request.setMethod("POST");
+        http.send(request);
+        assertEquals(List.of("Custom abc"), request.getHeaderValues("Authorization"));
     }
 
 }

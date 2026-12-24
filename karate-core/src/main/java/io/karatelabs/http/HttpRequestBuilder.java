@@ -55,6 +55,7 @@ public class HttpRequestBuilder implements SimpleObject {
     private String charset;
     private AuthHandler authHandler;
     private OAuth2Token signedWith; // the OAuth2 token generation the last build signed with
+    private Built built; // what the last build signed, kept for a handler that signs over the request
     private String retryUntil;
     private boolean hostFromUri;
 
@@ -77,6 +78,7 @@ public class HttpRequestBuilder implements SimpleObject {
         // charset stays: it is the configured default (`configure charset`), not one request's state
         authHandler = null;
         signedWith = null;
+        built = null;
         retryUntil = null;
         hostFromUri = false;
     }
@@ -159,7 +161,43 @@ public class HttpRequestBuilder implements SimpleObject {
             request.setParams(params);
             request.paramsInUrl();
         }
+        built = authHandler != null && authHandler.signsRequest() ? Built.of(request) : null;
         return request;
+    }
+
+    /** A built request's method, URL, headers and body: copies, as a listener can change each of them in place. */
+    private record Built(String method, String url, Map<String, List<String>> headers, byte[] body) {
+
+        static Built of(HttpRequest request) {
+            Map<String, List<String>> headers = new HashMap<>();
+            if (request.getHeaders() != null) {
+                request.getHeaders().forEach((name, values) -> headers.put(name, values == null ? null : new ArrayList<>(values)));
+            }
+            byte[] body = request.getBody();
+            return new Built(request.getMethod(), request.getUrlAndPath(), headers, body == null ? null : body.clone());
+        }
+
+        /** True when {@code request} is no longer this one, unless its Authorization is what changed: that is sent as set. */
+        boolean signatureStale(HttpRequest request) {
+            Map<String, List<String>> now = request.getHeaders() == null ? Map.of() : request.getHeaders();
+            boolean same = method.equals(request.getMethod()) && url.equals(request.getUrlAndPath())
+                    && headers.equals(now) && Arrays.equals(body, request.getBody());
+            return !same && authorization(headers).equals(authorization(now));
+        }
+
+    }
+
+    /** Every Authorization value, whatever the spelling of the name: a listener may put a second one. */
+    private static List<String> authorization(Map<String, List<String>> headers) {
+        List<String> all = new ArrayList<>();
+        if (headers != null) {
+            headers.forEach((name, values) -> {
+                if (values != null && "Authorization".equalsIgnoreCase(name)) {
+                    all.addAll(values);
+                }
+            });
+        }
+        return all;
     }
 
     public HttpResponse invoke() {
@@ -173,18 +211,24 @@ public class HttpRequestBuilder implements SimpleObject {
         return send(request);
     }
 
-    /** Sends {@code request}, the one {@link #build} returned last, and resets this builder. */
+    /** Sends {@code request}, the one {@link #build} returned last, signed again if it has changed since, and resets this builder. */
     public HttpResponse send(HttpRequest request) {
         if (client == null) {
             throw new RuntimeException("http client not set");
         }
         AuthHandler auth = authHandler;
         OAuth2Token signed = signedWith;
+        Built was = built;
         reset();
         request.applyParamsToUrl(); // a listener may have changed them since the build
+        if (auth != null && was != null && was.signatureStale(request)) {
+            auth.resign(request);
+        }
         HttpResponse response = client.invoke(request);
         response.setRequest(request);
-        if (response.getStatus() == 401 && signed != null && auth instanceof OAuth2AuthHandler oauth2) {
+        // a 401 for a token a listener put in place of the handler's says nothing about the handler's
+        if (response.getStatus() == 401 && signed != null && auth instanceof OAuth2AuthHandler oauth2
+                && authorization(request.getHeaders()).contains(OAuth2AuthHandler.BEARER + signed.getAccessToken())) {
             oauth2.rejected(signed);
         }
         // conversion-side stamp for ANY client, on every lane that reaches this builder —
