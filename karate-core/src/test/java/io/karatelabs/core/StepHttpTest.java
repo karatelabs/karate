@@ -1930,6 +1930,47 @@ class StepHttpTest {
     }
 
     @Test
+    void testRetryUntilRetriesACallThatFails() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add(req.getMethod() + " " + req.getUrlAndPath() + " " + req.getBodyString());
+            if (seen.size() < 3) {
+                throw new RuntimeException("connection refused");
+            }
+            return json(req.getBodyString());
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * param b = 2
+            * request { a: 1 }
+            * retry until responseStatus == 200
+            * method post
+            * match response == { a: 1 }
+            """);
+        assertPassed(sr);
+        assertEquals(3, seen.size());
+        assertEquals(seen.get(0), seen.get(1));
+        assertEquals(seen.get(0), seen.get(2));
+    }
+
+    @Test
+    void testRetryUntilFailsWithTheErrorOfTheLastCall() {
+        int[] calls = {0};
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            throw new RuntimeException("connection refused " + ++calls[0]);
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 2, interval: 0 }
+            * retry until responseStatus == 200
+            * method get
+            """);
+        assertFailedWith(sr, "connection refused 2");
+        assertEquals(2, calls[0]);
+    }
+
+    @Test
     void testConfigureHeadersVariableNamedGet() {
         // configure headers takes any JS expression: get['x'] is property access, not the get[N] form
         InMemoryHttpClient client = new InMemoryHttpClient(req -> json("{ \"h\": \"" + req.getHeader("X-Test") + "\" }"));

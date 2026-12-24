@@ -2728,7 +2728,18 @@ public class StepExecutor {
 
             HttpResponse response;
             if (shouldProceed) {
-                response = http().send(request);
+                try {
+                    response = http().send(request);
+                } catch (RuntimeException e) {
+                    // a call that fails is an attempt that did not meet the condition
+                    if (retryCount + 1 == maxRetries) {
+                        throw e;
+                    }
+                    logger.warn("http call failed: {}", e.getMessage());
+                    http().restoreFrom(httpCopy);
+                    retryCount++;
+                    continue;
+                }
                 // same client-independent stamp as the non-retry lane, per attempt
                 response.setStrictParsing(config.isStrictResponseParsing());
                 response.setXmlNamespaceAware(config.isXmlNamespaceAware());
