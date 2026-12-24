@@ -44,6 +44,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -471,7 +472,7 @@ public final class CucumberJsonWriter {
         if (name == null || name.isEmpty()) {
             return "unknown";
         }
-        return name.toLowerCase()
+        return name.toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-|-$", "");
     }

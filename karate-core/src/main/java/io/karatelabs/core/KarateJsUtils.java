@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -306,16 +307,16 @@ public class KarateJsUtils {
             }
             Object obj = args[0];
             if (obj instanceof String) {
-                return ((String) obj).toLowerCase();
+                return ((String) obj).toLowerCase(Locale.ROOT);
             } else if (obj instanceof Map) {
                 // Convert to JSON string, lowercase, parse back
-                String json = Json.stringifyStrict(obj).toLowerCase();
+                String json = Json.stringifyStrict(obj).toLowerCase(Locale.ROOT);
                 return Json.of(json).value();
             } else if (obj instanceof List) {
-                String json = Json.stringifyStrict(obj).toLowerCase();
+                String json = Json.stringifyStrict(obj).toLowerCase(Locale.ROOT);
                 return Json.of(json).value();
             } else if (obj instanceof Node) {
-                String xml = Xml.toString((Node) obj, false).toLowerCase();
+                String xml = Xml.toString((Node) obj, false).toLowerCase(Locale.ROOT);
                 return config.get().toXmlDoc(xml);
             }
             return obj;

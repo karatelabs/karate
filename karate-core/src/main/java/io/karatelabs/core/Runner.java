@@ -42,6 +42,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -535,7 +536,7 @@ public final class Runner {
          */
         public Builder logLevel(String level) {
             if (level != null) {
-                this.logLevel = LogLevel.valueOf(level.toUpperCase());
+                this.logLevel = LogLevel.valueOf(level.toUpperCase(Locale.ROOT));
             }
             return this;
         }
