@@ -732,6 +732,28 @@ class StepXmlTest {
     }
 
     @Test
+    void testXmlWithACommentBeforeItsRoot() {
+        ScenarioRuntime sr = run("""
+            * def id = 1
+            * def name = 'Billie'
+            * def expected = <cat id="1"><name>Billie</name></cat>
+            * def file = read('classpath:io/karatelabs/core/xml/comment-first.xml')
+            * match file == expected
+            * def fun = function(){ return read('classpath:io/karatelabs/core/xml/comment-first.xml') }
+            * def fromJs = fun()
+            * match fromJs == expected
+            * def literal = <!-- a cat --><cat id="#(id)"><name>#(name)</name></cat>
+            * match literal == expected
+            * def house = <house>#(file)</house>
+            * match house == <house><cat id="1"><name>Billie</name></cat></house>
+            * def yard = <yard><box/></yard>
+            * set yard /yard/box = file
+            * match yard == <yard><box><cat id="1"><name>Billie</name></cat></box></yard>
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
     void testXmlStringOfDescendantWithAncestorNamespaces() {
         // xmlstring of a sub-element must pull in ancestor
         // xmlns:* declarations so the subtree serializes cleanly

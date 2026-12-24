@@ -3895,7 +3895,7 @@ public class StepExecutor {
     static Set<String> xmlLiteralStrings(Node root) {
         Set<String> out = new HashSet<>();
         Deque<Node> pending = new ArrayDeque<>();
-        Node start = root.getNodeType() == Node.DOCUMENT_NODE ? root.getFirstChild() : root;
+        Node start = root instanceof Document doc ? doc.getDocumentElement() : root;
         if (start != null) {
             pending.push(start);
         }
@@ -4121,8 +4121,8 @@ public class StepExecutor {
      * Handles both attribute values and text content with #() and ##() expressions.
      */
     private void processXmlEmbeddedExpressions(Node node) {
-        if (node.getNodeType() == Node.DOCUMENT_NODE) {
-            node = node.getFirstChild();
+        if (node instanceof Document doc) {
+            node = doc.getDocumentElement(); // not the first child, which can be a comment
         }
         if (node == null) return;
 
@@ -4182,8 +4182,8 @@ public class StepExecutor {
                             elementsToRemove.add(child);
                         } else if (result instanceof Node evalNode && child.getNodeType() != Node.CDATA_SECTION_NODE) {
                             // Replace text node with XML node (but not for CDATA)
-                            if (evalNode.getNodeType() == Node.DOCUMENT_NODE) {
-                                evalNode = evalNode.getFirstChild();
+                            if (evalNode instanceof Document doc) {
+                                evalNode = doc.getDocumentElement();
                             }
                             evalNode = node.getOwnerDocument().importNode(evalNode, true);
                             child.getParentNode().replaceChild(evalNode, child);
