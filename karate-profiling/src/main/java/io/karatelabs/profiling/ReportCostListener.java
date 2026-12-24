@@ -146,17 +146,17 @@ public class ReportCostListener implements ResultListener {
         long syncTotalMicros = sum(htmlPrepareMicros) + sum(cucumberSerializeMicros) + sum(junitSerializeMicros);
         long execTotalMillis = sum(featureExecMillis);
         System.out.println();
-        System.out.printf("[report-cost] deferred work total : %8.1f ms  (%.2f%% of suite wall)%n",
+        System.out.printf(java.util.Locale.ROOT, "[report-cost] deferred work total : %8.1f ms  (%.2f%% of suite wall)%n",
                 deferredTotalMicros / 1000.0, pct(deferredTotalMicros / 1000.0, suiteWallMillis));
-        System.out.printf("[report-cost] already-sync total  : %8.1f ms  (%.2f%% of suite wall)%n",
+        System.out.printf(java.util.Locale.ROOT, "[report-cost] already-sync total  : %8.1f ms  (%.2f%% of suite wall)%n",
                 syncTotalMicros / 1000.0, pct(syncTotalMicros / 1000.0, suiteWallMillis));
-        System.out.printf("[report-cost] feature exec total  : %8d ms  (across %d threads)%n",
+        System.out.printf(java.util.Locale.ROOT, "[report-cost] feature exec total  : %8d ms  (across %d threads)%n",
                 execTotalMillis, threads);
-        System.out.printf("[report-cost] deferred / exec     : %.3f%%  <- cost of writing inline%n",
+        System.out.printf(java.util.Locale.ROOT, "[report-cost] deferred / exec     : %.3f%%  <- cost of writing inline%n",
                 pct(deferredTotalMicros / 1000.0, execTotalMillis));
         // The single writer thread is only keeping up while this stays below 1.0. Above it,
         // the queue grows for the whole run and holds a whole-feature payload per entry.
-        System.out.printf("[report-cost] writer-thread load  : %.3f  (deferred / wall; >1 means the "
+        System.out.printf(java.util.Locale.ROOT, "[report-cost] writer-thread load  : %.3f  (deferred / wall; >1 means the "
                         + "single executor thread cannot keep up and its queue grows unbounded)%n",
                 suiteWallMillis > 0 ? (deferredTotalMicros / 1000.0) / suiteWallMillis : 0.0);
         System.out.println("[report-cost] scratch bytes written: " + scratchBytes() / (1024 * 1024) + " MB (deleting)");
@@ -217,7 +217,7 @@ public class ReportCostListener implements ResultListener {
             copy = new ArrayList<>(values);
         }
         Collections.sort(copy);
-        System.out.printf("  %-22s p50=%8d  p90=%8d  p99=%8d  max=%8d  total=%10d%n",
+        System.out.printf(java.util.Locale.ROOT, "  %-22s p50=%8d  p90=%8d  p99=%8d  max=%8d  total=%10d%n",
                 label, at(copy, 0.50), at(copy, 0.90), at(copy, 0.99), copy.get(copy.size() - 1),
                 sum(copy));
     }

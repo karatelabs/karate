@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.PrintStream;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -208,7 +209,7 @@ public final class Console {
         }
 
         // On Windows, check for modern terminal
-        String os = System.getProperty("os.name", "").toLowerCase();
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("win")) {
             // Windows 10+ supports ANSI in Windows Terminal and newer cmd.exe
             String wtSession = System.getenv("WT_SESSION");

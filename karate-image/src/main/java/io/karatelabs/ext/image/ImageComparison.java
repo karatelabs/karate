@@ -392,7 +392,7 @@ public class ImageComparison {
 
         String errorTypeName = getString("errorType", opts.errorType.name());
         if (errorTypeName != null && !errorTypeName.isEmpty()) {
-            errorTypeName = errorTypeName.substring(0, 1).toUpperCase() + errorTypeName.substring(1);
+            errorTypeName = errorTypeName.substring(0, 1).toUpperCase(Locale.ROOT) + errorTypeName.substring(1);
         }
         opts.errorType = ErrorType.valueOf(errorTypeName);
 

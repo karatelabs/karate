@@ -55,7 +55,7 @@ public record JvmConfig(String xmx, Gc gc) {
         ZGC;
 
         public static Gc parse(String s) {
-            return switch (s.toLowerCase()) {
+            return switch (s.toLowerCase(java.util.Locale.ROOT)) {
                 case "g1" -> G1;
                 case "zgc", "z" -> ZGC;
                 default -> throw new IllegalArgumentException("unknown gc: " + s + " (expected g1 or zgc)");

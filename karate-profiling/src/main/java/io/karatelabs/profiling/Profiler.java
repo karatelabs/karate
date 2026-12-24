@@ -179,7 +179,7 @@ public final class Profiler {
                     + (shape.isDurationBounded()
                     ? " duration=" + RunShape.format(shape.duration())
                     : " iterations=" + shape.iterations())
-                    + " xmx=" + jvm.xmx() + " gc=" + jvm.gc().name().toLowerCase()
+                    + " xmx=" + jvm.xmx() + " gc=" + jvm.gc().name().toLowerCase(java.util.Locale.ROOT)
                     + (w.needsMock() ? " mock=yes" : ""));
             System.out.println();
         }
@@ -790,7 +790,7 @@ public final class Profiler {
                                      List<String> command, String mockUrl, String mockTier,
                                      Args flags, JsArm jsArm, String engineDescription)
             throws IOException {
-        String meta = """
+        String meta = String.format(java.util.Locale.ROOT, """
                 workload:     %s
                 build:        %s
                 threads:      %d
@@ -818,7 +818,7 @@ public final class Profiler {
 
                 child command:
                 %s
-                """.formatted(
+                """,
                 name,
                 buildCommit(),
                 shape.threads(),
@@ -828,7 +828,7 @@ public final class Profiler {
                 RunShape.format(shape.warmup()),
                 RunShape.format(shape.effectiveTimeout()),
                 jvm.xmx(),
-                jvm.gc().name().toLowerCase(),
+                jvm.gc().name().toLowerCase(java.util.Locale.ROOT),
                 String.join(" ", jvm.flags(Runtime.version().feature())),
                 flags.jvmFlags.isEmpty() ? "(none)" : String.join(" ", flags.jvmFlags),
                 // Operator -D passthroughs are experiment configuration — a flag-on and a

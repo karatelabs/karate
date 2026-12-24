@@ -218,7 +218,7 @@ public class Markup {
         for (int i = start; i < end; i++) {
             int lineNum = i + 1;
             String marker = (lineNum == errorLine) ? ">" : " ";
-            sb.append(String.format("%s %"+lineNumWidth+"d | %s%n", marker, lineNum, lines[i]));
+            sb.append(String.format(Locale.ROOT, "%s %"+lineNumWidth+"d | %s%n", marker, lineNum, lines[i]));
         }
     }
 

@@ -26,6 +26,7 @@ package io.karatelabs.core;
 import io.karatelabs.js.EngineException;
 
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -117,7 +118,7 @@ public final class ExtHint {
      * singular where its ext is plural ({@code Rule} → {@code rules}), so try both inflections.
      */
     private static Set<String> extCandidates(String global) {
-        String lower = global.toLowerCase();
+        String lower = global.toLowerCase(Locale.ROOT);
         Set<String> candidates = new LinkedHashSet<>();
         candidates.add(lower);
         if (lower.endsWith("s")) {

@@ -30,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -254,7 +255,7 @@ public class LogContext {
             Class<?> levelClass = Class.forName("ch.qos.logback.classic.Level");
             Object levelValue = levelClass
                     .getMethod("toLevel", String.class)
-                    .invoke(null, normalized.toUpperCase());
+                    .invoke(null, normalized.toUpperCase(Locale.ROOT));
             // the levels are about to change, so every live Snapshot needs the "before" now —
             // this is the only moment it can still be observed. See capturePendingLevels().
             capturePendingLevels();
@@ -309,7 +310,7 @@ public class LogContext {
             for (String name : RUNTIME_LOGGERS) {
                 Object logger = ctx.getClass().getMethod("getLogger", String.class).invoke(ctx, name);
                 Object level = logger.getClass().getMethod("getLevel").invoke(logger);
-                levels.put(name, level == null ? null : level.toString().toLowerCase());
+                levels.put(name, level == null ? null : level.toString().toLowerCase(Locale.ROOT));
             }
             return levels;
         } catch (Exception e) {
@@ -327,7 +328,7 @@ public class LogContext {
             java.lang.reflect.Method toLevel = levelClass.getMethod("toLevel", String.class);
             for (Map.Entry<String, String> e : levels.entrySet()) {
                 Object levelValue = e.getValue() == null ? null
-                        : toLevel.invoke(null, e.getValue().toUpperCase());
+                        : toLevel.invoke(null, e.getValue().toUpperCase(Locale.ROOT));
                 setLevelOn(ctx, levelClass, e.getKey(), levelValue);
             }
         } catch (Exception e) {

@@ -126,8 +126,8 @@ public final class MockCalibrator {
         run(url, 4, 500, true);
         run(url, 4, 500, false);
 
-        System.out.printf("%n[calibrate] %s, %d iterations per user per point%n", url, perUser);
-        System.out.printf("%-10s %-6s %4s %10s %10s %10s %12s %12s %10s%n",
+        System.out.printf(java.util.Locale.ROOT, "%n[calibrate] %s, %d iterations per user per point%n", url, perUser);
+        System.out.printf(java.util.Locale.ROOT, "%-10s %-6s %4s %10s %10s %10s %12s %12s %10s%n",
                 "mode", "users", "ko", "tps", "p50 ms", "p99 ms", "unowned mean", "unowned p99", "growth");
         for (boolean keepAlive : new boolean[]{true, false}) {
             String mode = keepAlive ? "keepalive" : "close";
@@ -149,7 +149,7 @@ public final class MockCalibrator {
                 // Mean, not a difference of percentiles: by linearity of expectation the mean of
                 // the paired per-request residuals IS the mean residual, exactly. And it includes
                 // the tail, which is where queueing lives and where a p50 is blind.
-                System.out.printf("%-10s %-6d %4d %10.0f %10.2f %10.2f %12.3f %12.3f %10.3f%s%n",
+                System.out.printf(java.util.Locale.ROOT, "%-10s %-6d %4d %10.0f %10.2f %10.2f %12.3f %12.3f %10.3f%s%n",
                         mode, users, r.failed(), r.tps(), r.p50Ms(), r.p99Ms(),
                         r.residualMeanMs(), r.residualP99Ms(), r.residualMeanMs() - baseline,
                         index == ramp.length ? "   <- baseline repeat" : (r.valid() ? "" : "   INVALID"));

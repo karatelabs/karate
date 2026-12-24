@@ -31,6 +31,7 @@ import io.karatelabs.driver.w3c.W3cDriver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -498,7 +499,7 @@ public class PooledDriverProvider implements DriverProvider {
      * Get current pool statistics for monitoring.
      */
     public String getStats() {
-        return String.format("PooledDriverProvider[size=%d, created=%d, available=%d, assigned=%d]",
+        return String.format(Locale.ROOT, "PooledDriverProvider[size=%d, created=%d, available=%d, assigned=%d]",
                 poolSize, createdCount.get(),
                 availableDrivers != null ? availableDrivers.size() : 0,
                 assignedDrivers.size());

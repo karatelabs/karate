@@ -29,6 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -66,6 +67,20 @@ class LiveSetPanelTest {
         return "PROFILING-LIVE-SET elapsedMs=" + elapsedMs + " liveBytes=" + liveBytes
                 + " fds=" + fds + " fdsAfterGc=" + fds + " collections=2 valid=true"
                 + (isFinal ? " final=true" : "");
+    }
+
+    @Test
+    void testSizesUseADecimalPointOnAGermanJvm() throws IOException {
+        Locale saved = Locale.getDefault();
+        Locale.setDefault(Locale.GERMANY);
+        try {
+            String md = panel(Files.createTempDirectory("german"),
+                    probe(20_000, 1_572_864, 200, false),
+                    probe(40_000, 1_572_864, 200, false));
+            assertTrue(md.contains("1.5 MB / 1.5 MB"), md);
+        } finally {
+            Locale.setDefault(saved);
+        }
     }
 
     /**

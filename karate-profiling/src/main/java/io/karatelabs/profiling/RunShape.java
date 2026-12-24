@@ -126,7 +126,7 @@ public record RunShape(int threads, long iterations, Duration duration, Duration
      * learn that milliseconds are not supported.
      */
     public static Duration parseDuration(String s) {
-        String v = s.trim().toLowerCase();
+        String v = s.trim().toLowerCase(java.util.Locale.ROOT);
         if (v.isEmpty()) {
             throw new IllegalArgumentException("empty duration");
         }

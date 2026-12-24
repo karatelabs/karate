@@ -23,6 +23,8 @@
  */
 package io.karatelabs.core;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
 import io.karatelabs.common.Json;
 import io.karatelabs.driver.PageLoadStrategy;
 import io.karatelabs.driver.cdp.CdpDriverOptions;
@@ -36,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -85,6 +88,26 @@ class TurkishLocaleTest {
     @Test
     void configureLoggingTakesInfoAsReportLevel() {
         assertPassed(run("* configure logging = { report: 'info' }"));
+    }
+
+    @Test
+    void consoleLevelIsSetAndRestoredByNameInAnyCase() {
+        Logger http = (Logger) LoggerFactory.getLogger("karate.http");
+        LogContext.Snapshot outer = LogContext.snapshot();
+        try {
+            for (String name : List.of("info", "INFO", "Info")) {
+                LogContext.setRuntimeLogLevel("error");
+                assertTrue(LogContext.setRuntimeLogLevel(name));
+                assertEquals(Level.INFO, http.getLevel(), name);
+                LogContext.Snapshot inner = LogContext.snapshot();
+                LogContext.setRuntimeLogLevel("warn");
+                assertEquals(Level.WARN, http.getLevel());
+                inner.restore();
+                assertEquals(Level.INFO, http.getLevel(), name);
+            }
+        } finally {
+            outer.restore();
+        }
     }
 
     @Test

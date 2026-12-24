@@ -302,7 +302,7 @@ public final class LatencyMock {
      * number in docs/PROFILING.md came off macOS, and the EC2 phase will not.
      */
     private String configJson() {
-        boolean linux = System.getProperty("os.name", "").toLowerCase().contains("linux");
+        boolean linux = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux");
         return "{\"backlogRequested\":" + backlog
                 + ",\"maxIdleConnections\":" + System.getProperty(IDLE_CONNECTIONS_PROPERTY)
                 + ",\"latencyMillis\":" + (latencyNanos / 1_000_000)

@@ -113,7 +113,7 @@ public class LogMask {
 
     private static Set<String> withDefaults(Set<String> headersLower) {
         Set<String> all = new LinkedHashSet<>(headersLower);
-        DEFAULT_HEADERS.forEach(h -> all.add(h.toLowerCase()));
+        DEFAULT_HEADERS.forEach(h -> all.add(h.toLowerCase(Locale.ROOT)));
         return all;
     }
 

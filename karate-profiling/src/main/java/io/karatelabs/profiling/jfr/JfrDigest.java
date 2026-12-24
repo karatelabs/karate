@@ -485,7 +485,7 @@ public final class JfrDigest {
                 .append(served).append("**");
         if (iterations > 0) {
             md.append(", over ").append(iterations).append(" requested iterations (")
-                    .append(String.format("%.2f", driven / (double) iterations)).append(" requests each)");
+                    .append(String.format(java.util.Locale.ROOT, "%.2f", driven / (double) iterations)).append(" requests each)");
         }
         md.append(driven == served
                         ? " — **they agree**, so nothing was dropped between the injector and the handler.\n\n"
@@ -784,7 +784,7 @@ public final class JfrDigest {
                 ? " (no recording to exclude it from; the measured window starts after it)"
                 : warmupExclusion(runDir, shape, delayed)));
         row(md, "-Xmx", info.jvm().xmx());
-        row(md, "collector", info.jvm().gc().name().toLowerCase()
+        row(md, "collector", info.jvm().gc().name().toLowerCase(java.util.Locale.ROOT)
                 + " → `" + String.join(" ", info.jvm().flags(Runtime.version().feature())) + "`");
         row(md, "jdk", Runtime.version().toString());
         int childCpus = (int) keyValueNumber(childSummary, "cpus");
@@ -1604,7 +1604,7 @@ public final class JfrDigest {
     }
 
     private static String share(long value, long total) {
-        return total <= 0 ? "-" : String.format("%.1f%%", value * 100.0 / total);
+        return total <= 0 ? "-" : String.format(java.util.Locale.ROOT, "%.1f%%", value * 100.0 / total);
     }
 
     private static String bytes(long value) {
@@ -1613,16 +1613,16 @@ public final class JfrDigest {
             return value + " B";
         }
         if (abs < 1024 * 1024) {
-            return String.format("%.1f KB", value / 1024.0);
+            return String.format(java.util.Locale.ROOT, "%.1f KB", value / 1024.0);
         }
         if (abs < 1024L * 1024 * 1024) {
-            return String.format("%.1f MB", value / (1024.0 * 1024));
+            return String.format(java.util.Locale.ROOT, "%.1f MB", value / (1024.0 * 1024));
         }
-        return String.format("%.2f GB", value / (1024.0 * 1024 * 1024));
+        return String.format(java.util.Locale.ROOT, "%.2f GB", value / (1024.0 * 1024 * 1024));
     }
 
     private static String millis(long nanos) {
-        return String.format("%.1f ms", nanos / 1_000_000.0);
+        return String.format(java.util.Locale.ROOT, "%.1f ms", nanos / 1_000_000.0);
     }
 
     private static long percentile(List<Long> sorted, int p) {

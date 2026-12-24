@@ -24,6 +24,7 @@
 package io.karatelabs.driver.w3c;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -99,7 +100,7 @@ public enum W3cBrowserType {
      * Format the port argument for this browser's driver executable.
      */
     public String formatPortArg(int port) {
-        return String.format(portArgFormat, port);
+        return String.format(Locale.ROOT, portArgFormat, port);
     }
 
 }

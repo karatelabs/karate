@@ -53,6 +53,7 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -1643,7 +1644,7 @@ public class CdpDriver implements Driver {
         String url = pendingNavigationUrl != null ? pendingNavigationUrl : "(unknown)";
         String readyStateInfo = getReadyStateForDiagnostic();
         String jsExecInfo = getJsExecStateForDiagnostic();
-        String diagnostic = String.format(
+        String diagnostic = String.format(Locale.ROOT,
                 "page load timeout after %dms - url: %s, strategy: %s, " +
                 "domContentEventFired: %s, framesStillLoading: %s, mainFrameId: %s, " +
                 "expectedLoaderId: %s, supersededLoaderId: %s, committedLoaderId: %s, domContentLoaderId: %s, " +

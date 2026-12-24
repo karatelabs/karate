@@ -39,6 +39,7 @@ import org.thymeleaf.processor.element.IElementTagStructureHandler;
 import org.thymeleaf.templatemode.TemplateMode;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -166,7 +167,7 @@ class KaDataProcessor extends AbstractElementModelProcessor {
 
         // Get the opening tag
         IProcessableElementTag openTag = (IProcessableElementTag) model.get(0);
-        String elementName = openTag.getElementCompleteName().toLowerCase();
+        String elementName = openTag.getElementCompleteName().toLowerCase(Locale.ROOT);
 
         // Get attribute value: "varName:serverExpression"
         String attrValue = openTag.getAttributeValue(getDialectPrefix(), DATA);

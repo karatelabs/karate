@@ -272,7 +272,7 @@ public final class HtmlReportWriter {
             ResourceType rt = ResourceType.fromContentType(part.getMime());
             String ext = rt != null && rt.getExtension() != null ? rt.getExtension() : "bin";
             String suffix = multi && part.getRole() != null ? "_" + part.getRole() : "";
-            String fileName = String.format("%03d_%s%s.%s",
+            String fileName = String.format(Locale.ROOT, "%03d_%s%s.%s",
                     embedCounter.incrementAndGet(), baseName, suffix, ext);
             byte[] bytes = part.getData();
             if (mask != null && rt != null && !rt.isBinary()) {
@@ -346,7 +346,7 @@ public final class HtmlReportWriter {
      * Tolerant of a charset suffix and JSON sub-types (e.g. {@code application/ld+json}).
      */
     private static boolean isJsonMime(String mimeType) {
-        return mimeType != null && mimeType.toLowerCase().contains("json");
+        return mimeType != null && mimeType.toLowerCase(Locale.ROOT).contains("json");
     }
 
     /**

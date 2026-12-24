@@ -30,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,6 +53,30 @@ class ImageExtE2ETest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void missingBootLineIsNamedOnATurkishJvm() throws Exception {
+        Path feature = tempDir.resolve("no-boot.feature");
+        Files.writeString(feature, """
+            Feature: image ext that was never booted
+
+            Scenario: the global starts with a capital I
+            * def x = Image.diff({})
+            """);
+        Locale saved = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            SuiteResult result = Runner.path(feature.toString())
+                    .workingDir(tempDir)
+                    .outputDir(tempDir.resolve("reports"))
+                    .outputConsoleSummary(false)
+                    .parallel(1);
+            String message = result.getFeatureResults().get(0).getScenarioResults().get(0).getFailureMessage();
+            assertTrue(message.contains("boot.ext('image')"), message);
+        } finally {
+            Locale.setDefault(saved);
+        }
+    }
 
     @Test
     void reportModeGatesEmbedsByVerdict() throws Exception {

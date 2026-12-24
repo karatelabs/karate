@@ -61,7 +61,7 @@ public final class ReportMode {
     }
 
     public static ReportMode current() {
-        String raw = System.getProperty("karate.profiling.reports", "off").trim().toLowerCase();
+        String raw = System.getProperty("karate.profiling.reports", "off").trim().toLowerCase(java.util.Locale.ROOT);
         switch (raw) {
             case "off", "false", "none":
                 return OFF;

@@ -414,7 +414,7 @@ public abstract class JsEvalWorkload implements io.karatelabs.profiling.Workload
         }
 
         private static String generateFunction(int id) {
-            return """
+            return String.format(java.util.Locale.ROOT, """
               function process%d() {
                 var data = [];
                 for (var i = 0; i < 10; i++) {
@@ -434,7 +434,7 @@ public abstract class JsEvalWorkload implements io.karatelabs.profiling.Workload
                 }
                 return sum;
               }
-            """.formatted(id, id * 100, id, id);
+            """, id, id * 100, id, id);
         }
 
         @Override

@@ -118,15 +118,15 @@ public class Faker implements SimpleObject {
                 return first + "." + last;
             });
             case "phoneNumber" -> Args.invoke(() ->
-                    "+1-555-" + String.format("%03d", RANDOM.nextInt(1000))
-                            + "-" + String.format("%04d", RANDOM.nextInt(10000)));
+                    "+1-555-" + String.format(Locale.ROOT, "%03d", RANDOM.nextInt(1000))
+                            + "-" + String.format(Locale.ROOT, "%04d", RANDOM.nextInt(10000)));
 
             // Location
             case "city" -> Args.invoke(() -> CITIES[RANDOM.nextInt(CITIES.length)]);
             case "country" -> Args.invoke(() -> COUNTRIES[RANDOM.nextInt(COUNTRIES.length)]);
             case "streetAddress" -> Args.invoke(() -> (RANDOM.nextInt(9999) + 1)
                     + " " + STREET_NAMES[RANDOM.nextInt(STREET_NAMES.length)]);
-            case "zipCode" -> Args.invoke(() -> String.format("%05d", RANDOM.nextInt(100000)));
+            case "zipCode" -> Args.invoke(() -> String.format(Locale.ROOT, "%05d", RANDOM.nextInt(100000)));
             case "latitude" -> Args.invoke(() -> RANDOM.nextDouble() * 180 - 90);
             case "longitude" -> Args.invoke(() -> RANDOM.nextDouble() * 360 - 180);
 

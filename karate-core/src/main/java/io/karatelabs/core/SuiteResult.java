@@ -335,7 +335,7 @@ public class SuiteResult {
                 : cancelled ? Console.warn("CANCELLED")
                 : getScenarioCount() == 0 ? Console.warn("no scenarios were run") : Console.pass("all passed");
 
-        Console.println(String.format("features: %4d | passed: %4d | %s",
+        Console.println(String.format(Locale.ROOT, "features: %4d | passed: %4d | %s",
                 featureTotal, featurePassed, featureStatus));
 
         // Scenario stats
@@ -352,13 +352,13 @@ public class SuiteResult {
                 : Console.pass("all passed");
 
         if (scenarioCancelled > 0) {
-            Console.println(String.format("scenarios: %3d | passed: %4d | cancelled: %2d | %s",
+            Console.println(String.format(Locale.ROOT, "scenarios: %3d | passed: %4d | cancelled: %2d | %s",
                     scenarioTotal, scenarioPassed, scenarioCancelled, scenarioStatus));
         } else if (scenarioSkipped > 0) {
-            Console.println(String.format("scenarios: %3d | passed: %4d | skipped: %4d | %s",
+            Console.println(String.format(Locale.ROOT, "scenarios: %3d | passed: %4d | skipped: %4d | %s",
                     scenarioTotal, scenarioPassed, scenarioSkipped, scenarioStatus));
         } else {
-            Console.println(String.format("scenarios: %3d | passed: %4d | %s",
+            Console.println(String.format(Locale.ROOT, "scenarios: %3d | passed: %4d | %s",
                     scenarioTotal, scenarioPassed, scenarioStatus));
         }
 

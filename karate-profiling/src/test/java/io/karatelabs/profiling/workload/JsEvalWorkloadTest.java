@@ -26,6 +26,7 @@ package io.karatelabs.profiling.workload;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,6 +76,17 @@ class JsEvalWorkloadTest {
         // change what the guard row measures while keeping its name. String.hashCode is
         // specified, so this constant is stable across JVMs.
         assertEquals(1721604224, large.hashCode());
+    }
+
+    @Test
+    void generatedScriptIsTheSameOnAnArabicJvm() {
+        Locale saved = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("ar-SA"));
+        try {
+            assertEquals(1721604224, JsEvalWorkload.Large1k.generate(JsEvalWorkload.Large1k.TARGET_BYTES).hashCode());
+        } finally {
+            Locale.setDefault(saved);
+        }
     }
 
     @Test
