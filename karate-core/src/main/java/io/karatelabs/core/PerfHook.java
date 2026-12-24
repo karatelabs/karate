@@ -46,7 +46,8 @@ public interface PerfHook {
     /**
      * Get the name for a performance event based on the HTTP request.
      * <p>
-     * This is called before the request executes. The implementation can
+     * This is called before the request executes, once for each attempt of a
+     * {@code retry until}. The implementation can
      * use URI patterns or custom logic to determine the name that will
      * appear in performance reports.
      *
@@ -59,8 +60,9 @@ public interface PerfHook {
     /**
      * Report a completed performance event.
      * <p>
-     * Called after HTTP request completion (possibly with failure info added later).
-     * The event includes timing, status code, and any failure message.
+     * Called for every request that was sent, each attempt of a {@code retry until}
+     * included. The event includes timing, status code (0 when the call failed and there
+     * is no response), and any failure message.
      *
      * @param event the completed performance event
      */

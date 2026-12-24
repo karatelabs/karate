@@ -144,6 +144,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     // Events are held until the next perf event or scenario end, so that
     // assertion failures can be attributed to the preceding request
     private PerfEvent prevPerfEvent;
+    private boolean prevPerfEventCustom;
     private boolean driverFromProvider;  // true if driver came from provider (use release, not quit)
     private boolean driverInherited;     // true if driver was inherited from caller (don't close)
 
@@ -1399,8 +1400,11 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
 
             // Report (and drain) the last held perf event before teardown so Gatling receives
             // all HTTP metrics. The deferred model attaches a scenario failure to the last HTTP
-            // request; logLastPerfEvent reports whether it actually did.
-            reportPerfFailure(perfFailureMessage());
+            // request; logLastPerfEvent reports whether it actually did. A failure that a called
+            // feature already reported is not that of a request sent before the call, but a custom
+            // event may have timed the call itself.
+            boolean reportedByCallee = !prevPerfEventCustom && result.isPerfFailureReported();
+            reportPerfFailure(reportedByCallee ? null : perfFailureMessage());
 
             // Invoke afterScenario hook - runs on both pass and fail paths so teardown always executes.
             // Must run BEFORE closeChannels/closeDriver: the hook still owns the scenario's
@@ -3003,6 +3007,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         logLastPerfEvent(null);
         // Hold this event for later
         prevPerfEvent = event;
+        prevPerfEventCustom = false;
     }
 
     /**
@@ -3116,6 +3121,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             return;
         }
         capturePerfEvent(new PerfEvent(startTime, endTime, name, 200));
+        prevPerfEventCustom = true;
     }
 
 }

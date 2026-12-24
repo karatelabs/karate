@@ -2630,27 +2630,15 @@ public class StepExecutor {
         HttpRequestBuilder steps = retryUntil == null ? null : http().copy();
         applyConfigure(http(), config, soap12, false);
 
-        // Get perf event name before request (if in perf mode)
-        String perfEventName = null;
-        HttpRequest request = null;
-        if (runtime.isPerfMode()) {
-            request = http().build();
-            PerfHook perfHook = runtime.getPerfHook();
-            if (perfHook != null) {
-                perfEventName = perfHook.getPerfEventName(request, runtime);
-            }
-        }
-
         // Check for retry condition
         HttpResponse response;
         if (retryUntil != null) {
-            // Retry logic handles its own HTTP events per attempt
+            // Retry logic handles its own HTTP and perf events per attempt
             response = executeMethodWithRetry(method, retryUntil, config, steps, soap12);
         } else {
             // One build serves the perf event name, the HTTP_ENTER event and the call
-            if (request == null) {
-                request = http().build();
-            }
+            HttpRequest request = http().build();
+            String perfEventName = getPerfEventName(request);
 
             // Fire HTTP_ENTER event - listener can return false to skip
             Suite suite = getSuite();
@@ -2660,7 +2648,8 @@ public class StepExecutor {
             }
 
             if (shouldProceed) {
-                response = http().send(request);
+                response = send(request, perfEventName);
+                capturePerfEvent(response, perfEventName);
                 // client-independent guarantee: a custom HttpClient (a pooled perf client, a
                 // test double) is not obliged to stamp this, so the feature lane stamps it
                 // BEFORE HTTP_EXIT fires — listeners capturing evidence and the response
@@ -2688,21 +2677,43 @@ public class StepExecutor {
 
         setResponseVariables(response);
 
-        // Capture perf event (if in perf mode)
-        if (perfEventName != null) {
-            PerfEvent perfEvent = new PerfEvent(
-                    response.getStartTime(),
-                    response.getStartTime() + response.getResponseTime(),
-                    perfEventName,
-                    response.getStatus()
-            );
-            runtime.capturePerfEvent(perfEvent);
-        }
-
         // The client's HttpLogger already wrote the full request/response to the step log; a
         // request a listener skipped never reached the client, so it is noted here instead
         if (response.isSkipped() && response.getRequest() != null) {
             LogContext.get().log("{} {} (skipped by listener)", method, response.getRequest().getUrlAndPath());
+        }
+    }
+
+    /** The name to report {@code request} under, null when not in perf mode or when the hook wants it left out. */
+    private String getPerfEventName(HttpRequest request) {
+        PerfHook perfHook = runtime.isPerfMode() ? runtime.getPerfHook() : null;
+        return perfHook == null ? null : perfHook.getPerfEventName(request, runtime);
+    }
+
+    /**
+     * Sends {@code request}, and captures a perf event if the call fails: a failure of the step is reported on
+     * the last event captured, which would else be that of an earlier request that passed.
+     */
+    private HttpResponse send(HttpRequest request, String perfEventName) {
+        long startTime = System.currentTimeMillis();
+        try {
+            return http().send(request);
+        } catch (RuntimeException e) {
+            // a cancelled run does not fail the scenario, so the call it stopped would be reported as passed
+            if (perfEventName != null && !getSuite().isCancelled()) {
+                runtime.capturePerfEvent(new PerfEvent(startTime, System.currentTimeMillis(), perfEventName, 0));
+            }
+            throw e;
+        }
+    }
+
+    private void capturePerfEvent(HttpResponse response, String perfEventName) {
+        if (perfEventName != null) {
+            runtime.capturePerfEvent(new PerfEvent(
+                    response.getStartTime(),
+                    response.getStartTime() + response.getResponseTime(),
+                    perfEventName,
+                    response.getStatus()));
         }
     }
 
@@ -2866,8 +2877,10 @@ public class StepExecutor {
                 applyConfigure(http(), config, soap12, false);
             }
 
-            // One build per attempt serves the HTTP_ENTER event and the call (method already set in doMethod)
+            // One build per attempt serves the perf event name, the HTTP_ENTER event and the call
+            // (method already set in callMethod)
             HttpRequest request = http().build();
+            String perfEventName = getPerfEventName(request);
 
             // Fire HTTP_ENTER event - listener can return false to skip
             boolean shouldProceed = true;
@@ -2878,7 +2891,7 @@ public class StepExecutor {
             HttpResponse response;
             if (shouldProceed) {
                 try {
-                    response = http().send(request);
+                    response = send(request, perfEventName);
                 } catch (RuntimeException e) {
                     if (isInterruption(e)) {
                         throw e;
@@ -2892,6 +2905,8 @@ public class StepExecutor {
                     retryCount++;
                     continue;
                 }
+                // outside the try: a perf hook that throws is not a failed call, to be sent again
+                capturePerfEvent(response, perfEventName);
                 // same client-independent stamp as the non-retry lane, per attempt
                 response.setStrictParsing(config.isStrictResponseParsing());
                 response.setXmlNamespaceAware(config.isXmlNamespaceAware());

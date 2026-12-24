@@ -39,7 +39,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.karatelabs.core.InMemoryHttpClient.*;
 import static io.karatelabs.core.TestUtils.*;
@@ -2350,6 +2354,160 @@ class StepHttpTest {
         assertEquals(1, sent.size());
         assertEquals(1, named.size());
         assertSame(named.getFirst(), sent.getFirst());
+    }
+
+    /**
+     * Runs the steps in perf mode and returns the events reported, as "path status OK|KO". The n-th call to
+     * /status answers { n: n }, /flaky fails on its first call, /down on every call, and /cancel cancels the run.
+     * The steps can call down.feature, which calls /down.
+     */
+    private static List<String> perfEvents(Path dir, String steps) throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<Suite> suite = new AtomicReference<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            int n = req.getPath().equals("/login") ? 0 : calls.incrementAndGet();
+            if (req.getPath().equals("/cancel")) {
+                suite.get().cancel("test");
+            }
+            if (!Set.of("/login", "/status").contains(req.getPath()) && !(req.getPath().equals("/flaky") && n > 1)) {
+                throw new RuntimeException("connection refused");
+            }
+            HttpResponse response = json("{ \"n\": " + n + " }");
+            response.setStartTime(1000);
+            response.setResponseTime(5);
+            return response;
+        });
+        long testStart = System.currentTimeMillis();
+        List<String> events = new ArrayList<>();
+        PerfHook hook = new PerfHook() {
+            @Override
+            public String getPerfEventName(HttpRequest request, ScenarioRuntime runtime) {
+                suite.set(runtime.getFeatureRuntime().getSuite());
+                return request.getPath();
+            }
+
+            @Override
+            public void reportPerfEvent(PerfEvent event) {
+                if (event.getStatusCode() == 0) {
+                    assertTrue(event.getStartTime() >= testStart && event.getEndTime() >= event.getStartTime());
+                } else {
+                    assertEquals(1000, event.getStartTime());
+                    assertEquals(1005, event.getEndTime());
+                }
+                assertEquals(event.isFailed(), event.getMessage() != null);
+                events.add(event.getName() + " " + event.getStatusCode() + (event.isFailed() ? " KO" : " OK"));
+            }
+        };
+        Files.writeString(dir.resolve("down.feature"), """
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * path 'down'
+            * method get
+            """);
+        Path feature = dir.resolve("perf-events.feature");
+        Files.writeString(feature, """
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * path 'login'
+            * method get
+            """ + steps);
+        Runner.runFeature(feature.toString(), null, hook, null, Runner.builder().httpClientFactory(() -> client));
+        return events;
+    }
+
+    @Test
+    void testPerfEventForEachRetryAttempt(@TempDir Path dir) throws Exception {
+        assertEquals(List.of("/login 200 OK", "/status 200 OK", "/status 200 OK", "/status 200 OK"), perfEvents(dir, """
+            * path 'status'
+            * retry until response.n == 3
+            * method get
+            """));
+        // the retries run out: the last attempt takes the failure, not the login before it
+        assertEquals(List.of("/login 200 OK", "/status 200 OK", "/status 200 OK", "/status 200 KO"), perfEvents(dir, """
+            * path 'status'
+            * retry until response.n == 99
+            * method get
+            """));
+        // an attempt whose call fails is reported too
+        assertEquals(List.of("/login 200 OK", "/flaky 0 OK", "/flaky 200 OK"), perfEvents(dir, """
+            * path 'flaky'
+            * retry until response.n == 2
+            * method get
+            """));
+        assertEquals(List.of("/login 200 OK", "/down 0 OK", "/down 0 OK", "/down 0 KO"), perfEvents(dir, """
+            * path 'down'
+            * retry until response.n == 99
+            * method get
+            """));
+    }
+
+    @Test
+    void testPerfEventOfCallThatFailsTakesTheFailure(@TempDir Path dir) throws Exception {
+        assertEquals(List.of("/login 200 OK", "/down 0 KO"), perfEvents(dir, """
+            * path 'down'
+            * method get
+            """));
+        // in a called feature: one KO, and not on the caller's request too
+        assertEquals(List.of("/down 0 KO", "/login 200 OK"), perfEvents(dir, "* call read('down.feature')\n"));
+        // a custom event may time the call that failed, so it is KO as well
+        assertEquals(List.of("/down 0 KO", "/login 200 OK", "flow 200 KO"), perfEvents(dir, """
+            * def flow = function(){ try { karate.call('down.feature') } finally { karate.capturePerfEvent('flow', 1000, 1005) } }
+            * flow()
+            """));
+    }
+
+    @Test
+    void testRetryDoesNotSendAgainWhenPerfHookThrows(@TempDir Path dir) throws Exception {
+        AtomicInteger posts = new AtomicInteger();
+        AtomicBoolean thrown = new AtomicBoolean();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            if (req.getMethod().equals("POST")) {
+                posts.incrementAndGet();
+            }
+            return json("{}");
+        });
+        PerfHook hook = new PerfHook() {
+            @Override
+            public String getPerfEventName(HttpRequest request, ScenarioRuntime runtime) {
+                return request.getMethod();
+            }
+
+            @Override
+            public void reportPerfEvent(PerfEvent event) {
+                // the GET is reported when the POST that follows is captured. Thrown once only: a throw at the
+                // end of the scenario would skip its teardown and leave it current on this thread
+                if (event.getName().equals("GET") && !thrown.getAndSet(true)) {
+                    throw new RuntimeException("hook failed");
+                }
+            }
+        };
+        Path feature = dir.resolve("perf-hook.feature");
+        Files.writeString(feature, """
+            Feature:
+            Scenario:
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * method get
+            * retry until responseStatus == 200
+            * method post
+            """);
+        FeatureResult result = Runner.runFeature(feature.toString(), null, hook, null,
+                Runner.builder().httpClientFactory(() -> client));
+        assertTrue(result.isFailed());
+        assertTrue(thrown.get());
+        assertEquals(1, posts.get());
+    }
+
+    @Test
+    void testNoPerfEventForCancelledCall(@TempDir Path dir) throws Exception {
+        // a cancelled scenario is not a failed one, so an event for the call would say it passed
+        assertEquals(List.of("/login 200 OK"), perfEvents(dir, """
+            * path 'cancel'
+            * method get
+            """));
     }
 
     @Test

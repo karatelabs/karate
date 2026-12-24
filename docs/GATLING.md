@@ -1567,6 +1567,12 @@ This matches v1 behavior and makes debugging failures easy.
 
 HTTP metrics are now reported to Gatling's StatsEngine. The implementation follows the v1 pattern with a "deferred reporting" strategy where events are held until the next HTTP request or scenario end, allowing assertion failures to be attributed to the preceding HTTP request.
 
+Every request sent is one event, as in v1:
+- Each attempt of a `retry until` is named and reported on its own. Attempts that a later one follows are OK; when the retries run out, the last attempt is the KO.
+- A call that fails (connection refused, timeout) is an event with status 0, so the KO lands on that request and not on the one before it.
+- When a called feature reports a failure on its own event, the caller's last request stays OK. A custom event the caller holds is KO as well, as it may have timed the call.
+- A call stopped by `Suite.cancel()` is not reported.
+
 ### 16.1 Architecture
 
 **karate-core additions:**
@@ -1574,7 +1580,7 @@ HTTP metrics are now reported to Gatling's StatsEngine. The implementation follo
 - `PerfEvent.java` - Data class for timing events
 - `PerfContext.java` - Interface for custom perf event capture (e.g., DB, gRPC)
 - `ScenarioRuntime` - Added `capturePerfEvent()` and `logLastPerfEvent()` methods
-- `StepExecutor` - Captures HTTP request timing in `executeMethod()`
+- `StepExecutor` - Captures the timing of each HTTP call, in `send()` for one that fails and `capturePerfEvent()` for one that returns
 - `Runner.runFeature(path, arg, perfHook)` - Overload accepting PerfHook
 - `Suite.perfHook()` - Builder method to set PerfHook
 - `KarateJs` implements `PerfContext` for custom event capture
@@ -1594,9 +1600,10 @@ Gatling executes scenario
             └─> FeatureRuntime.call()
                 └─> ScenarioRuntime.call()
                     └─> StepExecutor.executeMethod()
-                        └─> perfHook.getPerfEventName(request)
-                        └─> http().send(request)
-                        └─> runtime.capturePerfEvent(event)
+                        └─> (each attempt, under `retry until`)
+                            └─> perfHook.getPerfEventName(request)
+                            └─> http().send(request)
+                            └─> runtime.capturePerfEvent(event)  // also when send() throws
                     └─> [more steps...]
                     └─> logLastPerfEvent(failureMessage)  // in finally block
 ```
