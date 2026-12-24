@@ -144,7 +144,7 @@ class JsStringPrototype extends Prototype {
     private Object startsWith(Context context, Object[] args) {
         String s = thisString(context, "startsWith");
         String search = argString(args, 0, context);
-        int from = argInt(args, 1, 0, context);
+        int from = Math.max(0, Math.min(argInt(args, 1, 0, context), s.length()));
         return s.startsWith(search, from);
     }
 
@@ -311,7 +311,9 @@ class JsStringPrototype extends Prototype {
         String s = thisString(context, "lastIndexOf");
         String search = argString(args, 0, context);
         if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
-            int from = argInt(args, 1, s.length(), context);
+            // spec reads a NaN position as +Infinity here, not as 0
+            double d = argNumber(args[1], context);
+            int from = Double.isNaN(d) ? s.length() : (int) Math.max(0, Math.min(d, s.length()));
             return s.lastIndexOf(search, from);
         }
         return s.lastIndexOf(search);
@@ -364,7 +366,7 @@ class JsStringPrototype extends Prototype {
         if (args.length == 0 || args[0] == null || args[0] == Terms.UNDEFINED) return "";
         double d = argNumber(args[0], context);
         if (Double.isNaN(d)) return "";
-        if (d < 0 || Double.isInfinite(d)) {
+        if (d <= -1 || Double.isInfinite(d)) {
             throw JsErrorException.rangeError("Invalid count value: " + Terms.toStringCoerce(args[0], null));
         }
         int count = (int) d;
@@ -421,7 +423,7 @@ class JsStringPrototype extends Prototype {
             length = defaultLength;
         }
         if (length <= 0) return "";
-        int end = Math.min(start + length, len);
+        int end = start + Math.min(length, defaultLength);
         return s.substring(start, end);
     }
 

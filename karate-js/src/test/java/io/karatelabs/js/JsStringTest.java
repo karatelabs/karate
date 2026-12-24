@@ -387,6 +387,41 @@ class JsStringTest extends EvalBase {
         assertEquals(true, eval("'abc'.endsWith('c', 10)"));
     }
 
+    @Test
+    void testStartsWithOutOfRangePosition() {
+        assertEquals(true, eval("'/api/orders'.startsWith('/api', -1)"));
+        assertEquals(true, eval("'abc'.startsWith('a', -Infinity)"));
+        assertEquals(true, eval("'abc'.startsWith('', 9)"));
+        assertEquals(true, eval("'abc'.startsWith('', Infinity)"));
+        assertEquals(false, eval("'abc'.startsWith('c', 9)"));
+        assertEquals(true, eval("'abc'.startsWith('a', NaN)"));
+        assertEquals(true, eval("'abc'.startsWith('b', 1.9)"));
+    }
+
+    @Test
+    void testLastIndexOfOutOfRangePosition() {
+        assertEquals(0, eval("'abc'.lastIndexOf('a', -1)"));
+        assertEquals(0, eval("'abc'.lastIndexOf('', -Infinity)"));
+        assertEquals(-1, eval("'abc'.lastIndexOf('b', -1)"));
+        assertEquals(3, eval("'abca'.lastIndexOf('a', NaN)"));
+        assertEquals(3, eval("'abca'.lastIndexOf('a', 'x')"));
+        assertEquals(3, eval("'abca'.lastIndexOf('a', Infinity)"));
+        assertEquals(0, eval("'abca'.lastIndexOf('a', 2.9)"));
+    }
+
+    @Test
+    void testRepeatTruncatesCountBeforeRangeCheck() {
+        assertEquals("", eval("'abc'.repeat(-0.9)"));
+        assertEquals("abc", eval("'abc'.repeat(1.9)"));
+        assertEquals("RangeError", eval("try { 'abc'.repeat(-1) } catch (e) { e.name }"));
+    }
+
+    @Test
+    void testSubstrInfiniteLength() {
+        assertEquals("bc", eval("'abc'.substr(1, Infinity)"));
+        assertEquals("c", eval("'abc'.substr(-1, 2147483647)"));
+    }
+
 
     @Test
     void testSplitInterleavesCaptureGroups() {
