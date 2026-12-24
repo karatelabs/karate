@@ -938,12 +938,9 @@ public class Xml {
         boolean removeNamespace = names == 0;
         if (node.getNodeType() == Node.DOCUMENT_NODE) {
             ElementMap map = new ElementMap(names);
-            node = node.getFirstChild();
+            node = ((Document) node).getDocumentElement(); // comments etc beside the root are ignored
             if (node == null) {
                 return map;
-            }
-            while (node.getNodeType() != Node.ELEMENT_NODE) { // ignore comments etc
-                node = node.getNextSibling();
             }
             String name = removeNamespace
                     ? PREFIX.matcher(node.getNodeName()).replaceFirst("") : node.getNodeName();
@@ -1052,12 +1049,9 @@ public class Xml {
     public static Object toExpandedObject(Node node) {
         if (node.getNodeType() == Node.DOCUMENT_NODE) {
             Map<String, Object> map = new ElementMap(0);
-            node = node.getFirstChild();
+            node = ((Document) node).getDocumentElement(); // comments etc beside the root are ignored
             if (node == null) {
                 return map;
-            }
-            while (node.getNodeType() != Node.ELEMENT_NODE) {
-                node = node.getNextSibling();
             }
             map.put(expandedName(node), toExpandedObject(node));
             return map;

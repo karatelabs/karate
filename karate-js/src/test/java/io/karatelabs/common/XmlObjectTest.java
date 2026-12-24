@@ -895,4 +895,12 @@ class XmlObjectTest {
         assertFalse(locals.containsKey("a"));
     }
 
+    @Test
+    void testDocumentWithACommentAndNoRootIsAnEmptyMap() {
+        Document doc = Xml.toXmlDoc("<!-- a cat --><cat>Billie</cat>");
+        Xml.removeByPath(doc, "/cat");
+        assertEquals(Map.of(), Xml.toObject(doc));
+        assertEquals(Map.of(), Xml.toExpandedObject(doc));
+    }
+
 }
