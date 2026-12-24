@@ -83,4 +83,4 @@ Feature: many sequential calls from one long scenario
     * match count == 100
 
     Examples:
-      | karate.mapWithKey(karate.range(0, parseInt(karate.properties['profiling.scenarios'])), 'i') |
+      | karate.mapWithKey(karate.range(0, parseInt(karate.properties['profiling.scenarios']) - 1), 'i') |

@@ -43,7 +43,7 @@ import java.util.stream.Collectors;
 
 public class HttpRequestBuilder implements SimpleObject {
 
-    private String url;
+    private String url; // null leaves the configured one, see getUrl()
     private String method;
     private List<String> paths;
     private Map<String, List<String>> params;
@@ -52,7 +52,7 @@ public class HttpRequestBuilder implements SimpleObject {
     private Object body;
     // applied to the body once, at the first build: see body(Object, UnaryOperator)
     private UnaryOperator<Object> bodyResolver;
-    private Set<Cookie> cookies;
+    private Map<String, Cookie> cookies; // by name
     private String charset;
     private AuthHandler authHandler;
     private boolean authSet; // auth(...) was called for this request: with no handler, it is sent with no auth
@@ -100,9 +100,10 @@ public class HttpRequestBuilder implements SimpleObject {
      * response this builder produces is stamped with conversion-side settings
      * (strictResponseParsing, xmlNamespaceAware), on the step executor's lane and on the
      * {@code karate.http()} JS lane alike. Null = no stamping (server side / bare builders),
-     * which leaves the lenient default. Request-side configure (cookies, headers, auth) is not
-     * read from here: the step executor adds it to its own builder, and {@link #beforeInvoke}
-     * adds it to a {@code karate.http()} one.
+     * which leaves the lenient default. {@code configure url} is read from here too, by
+     * {@link #getUrl()}. The rest of request-side configure (cookies, headers, auth) is not: the
+     * step executor adds it to its own builder, and {@link #beforeInvoke} adds it to a
+     * {@code karate.http()} one.
      */
     private java.util.function.Supplier<io.karatelabs.core.KarateConfig> configSupplier;
 
@@ -146,7 +147,7 @@ public class HttpRequestBuilder implements SimpleObject {
         hrb.multiPart = multiPart;
         hrb.body = body;
         hrb.bodyResolver = bodyResolver;
-        hrb.cookies = cookies == null ? null : new HashSet<>(cookies);
+        hrb.cookies = cookies == null ? null : new LinkedHashMap<>(cookies);
         hrb.charset = charset;
         hrb.authHandler = authHandler;
         hrb.authSet = authSet;
@@ -332,7 +333,16 @@ public class HttpRequestBuilder implements SimpleObject {
         return this;
     }
 
+    public boolean isUrlSet() {
+        return url != null;
+    }
+
+    /** The URL set on this builder, else the {@code configure url} in force now: it is never kept here, so a later one applies. */
     public String getUrl() {
+        if (url == null && configSupplier != null) {
+            io.karatelabs.core.KarateConfig config = configSupplier.get();
+            return config == null ? null : config.getUrl();
+        }
         return url;
     }
 
@@ -538,11 +548,15 @@ public class HttpRequestBuilder implements SimpleObject {
         return cookie(Cookies.fromMap(map));
     }
 
+    /**
+     * A cookie whose name is already set here is ignored, whatever its path or domain: what a step or
+     * script set comes before the stored and configured cookies, which are added at send time.
+     */
     public HttpRequestBuilder cookie(Cookie cookie) {
         if (cookies == null) {
-            cookies = new HashSet<>();
+            cookies = new LinkedHashMap<>();
         }
-        cookies.add(cookie);
+        cookies.putIfAbsent(cookie.name(), cookie);
         return this;
     }
 
@@ -617,6 +631,7 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public String getUri() {
+        String url = getUrl();
         if (url != null && params == null && paths == null) {
             try {
                 new URI(url);
@@ -700,7 +715,7 @@ public class HttpRequestBuilder implements SimpleObject {
     // calling build() on a form/multipart request, or the GET default below will silently
     // rewrite the request.
     private void buildInternal(boolean auth) {
-        if (url == null) {
+        if (getUrl() == null) {
             throw new RuntimeException("incomplete http request, 'url' not set");
         }
         resolveBody();
@@ -739,7 +754,7 @@ public class HttpRequestBuilder implements SimpleObject {
         }
         if (cookies != null && !cookies.isEmpty()) {
             List<String> cookieValues = new ArrayList<>(cookies.size());
-            for (Cookie c : cookies) {
+            for (Cookie c : cookies.values()) {
                 String cookieValue = ClientCookieEncoder.LAX.encode(c);
                 cookieValues.add(cookieValue);
             }
@@ -771,7 +786,7 @@ public class HttpRequestBuilder implements SimpleObject {
             return;
         }
         if (authHandler == null && authConfig != null) {
-            authHandler = AuthHandlers.of(authConfig, url, null);
+            authHandler = AuthHandlers.of(authConfig, getUrl(), null);
         }
         if (authHandler != null) {
             authHandler.apply(this);

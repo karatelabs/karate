@@ -404,28 +404,35 @@ public class KarateJsUtils {
     }
 
     /**
-     * Generate a range of integers.
-     * Usage: karate.range(0, 5) => [0, 1, 2, 3, 4]
-     *        karate.range(0, 10, 2) => [0, 2, 4, 6, 8]
-     *        karate.range(5, 0, -1) => [5, 4, 3, 2, 1]
+     * Generate a range of integers, both ends included, counting down when the end is lower.
+     * Usage: karate.range(1, 5) => [1, 2, 3, 4, 5]
+     *        karate.range(1, 9, 2) => [1, 3, 5, 7, 9]
+     *        karate.range(5, 1) => [5, 4, 3, 2, 1]
      */
     static JavaInvokable range() {
         return args -> {
             if (args.length < 2) {
                 throw new RuntimeException("range() needs at least two arguments: start and end");
             }
-            int start = ((Number) args[0]).intValue();
-            int end = ((Number) args[1]).intValue();
-            int step = args.length > 2 ? ((Number) args[2]).intValue() : 1;
-            List<Integer> result = new ArrayList<>();
-            if (step > 0) {
-                for (int i = start; i < end; i += step) {
-                    result.add(i);
-                }
-            } else if (step < 0) {
-                for (int i = start; i > end; i += step) {
-                    result.add(i);
-                }
+            long start = ((Number) args[0]).longValue();
+            long end = ((Number) args[1]).longValue();
+            long step = args.length > 2 ? ((Number) args[2]).longValue() : 1;
+            if (start != (int) start || end != (int) end || step != (int) step) {
+                throw new RuntimeException("range() takes 32-bit integers");
+            }
+            if (step == 0) {
+                throw new RuntimeException("range() step must not be zero");
+            }
+            // the direction comes from the ends, so a negative step counts as its size
+            step = Math.abs(step);
+            long count = Math.abs(end - start) / step + 1;
+            if (count > Integer.MAX_VALUE) {
+                throw new RuntimeException("range() is too large: " + count + " values");
+            }
+            List<Integer> result = new ArrayList<>((int) count);
+            long by = start <= end ? step : -step;
+            for (long i = 0, value = start; i < count; i++, value += by) {
+                result.add((int) value);
             }
             return result;
         };

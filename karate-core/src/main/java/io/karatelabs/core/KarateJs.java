@@ -449,7 +449,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
             HttpRequestBuilder builder = live.http.forkNewBuilder()
                     .configSupplier(live::getConfig)
                     .charset(live.http.getCharset())
-                    .url(args.length > 0 ? args[0] + "" : live.http.getUrl());
+                    .url(args.length > 0 ? args[0] + "" : live.http.isUrlSet() ? live.http.getUrl() : null);
             if (rt != null) {
                 builder.beforeInvoke(b -> rt.getExecutor().applyConfigure(b, rt.getConfig(), false, true));
             }

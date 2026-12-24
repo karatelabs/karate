@@ -24,6 +24,8 @@
 package io.karatelabs.core;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.karatelabs.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -1387,10 +1389,13 @@ class StepJsTest {
     // ========== karate.range() ==========
 
     @Test
-    void testRangeBasic() {
+    void testRangeIncludesBothEnds() {
         ScenarioRuntime sr = run("""
-            * def result = karate.range(0, 5)
-            * match result == [0, 1, 2, 3, 4]
+            * match karate.range(4, 9) == [4, 5, 6, 7, 8, 9]
+            * match karate.range(200, 299) contains 299
+            * match karate.range(-1, 1) == [-1, 0, 1]
+            * match karate.range(5, 5) == [5]
+            * match karate.range(2147483646, 2147483647) == [2147483646, 2147483647]
             """);
         assertPassed(sr);
     }
@@ -1398,28 +1403,45 @@ class StepJsTest {
     @Test
     void testRangeWithStep() {
         ScenarioRuntime sr = run("""
-            * def result = karate.range(0, 10, 2)
-            * match result == [0, 2, 4, 6, 8]
+            * match karate.range(1, 9, 2) == [1, 3, 5, 7, 9]
+            * match karate.range(0, 5, 2) == [0, 2, 4]
             """);
         assertPassed(sr);
     }
 
     @Test
-    void testRangeNegativeStep() {
+    void testRangeCountsDownWhenEndIsLower() {
         ScenarioRuntime sr = run("""
-            * def result = karate.range(5, 0, -1)
-            * match result == [5, 4, 3, 2, 1]
+            * match karate.range(5, 1) == [5, 4, 3, 2, 1]
+            * match karate.range(5, 0, 2) == [5, 3, 1]
+            * match karate.range(5, 0, -2) == [5, 3, 1]
+            * match karate.range(0, 4, -2) == [0, 2, 4]
+            """);
+        assertPassed(sr);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"karate.range(0, 1, -1e20)", "karate.range(2147483647, 2147483648)", "karate.range(0, 1, 4294967296)"})
+    void testRangeTakesIntegersOnly(String expression) {
+        ScenarioRuntime sr = run("* def result = " + expression);
+        assertFailedWith(sr, "range() takes 32-bit integers");
+    }
+
+    @Test
+    void testRangeAtTheIntegerLimits() {
+        ScenarioRuntime sr = run("""
+            * match karate.range(2147483646, 2147483647) == [2147483646, 2147483647]
+            * match karate.range(-2147483648, 2147483647, 2147483647) == [-2147483648, -1, 2147483646]
+            * match karate.range(-2147483647, -2147483648) == [-2147483647, -2147483648]
             """);
         assertPassed(sr);
     }
 
     @Test
-    void testRangeEmpty() {
-        ScenarioRuntime sr = run("""
-            * def result = karate.range(5, 5)
-            * match result == []
-            """);
-        assertPassed(sr);
+    void testRangeStepMustNotBeZero() {
+        ScenarioRuntime sr = run("* def result = karate.range(0, 5, 0)");
+        assertFailed(sr);
+        assertFailedWith(sr, "range() step must not be zero");
     }
 
     // ========== karate.toCsv() ==========

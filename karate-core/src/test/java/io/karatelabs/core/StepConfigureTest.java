@@ -227,6 +227,105 @@ class StepConfigureTest {
         assertPassed(sr);
     }
 
+    private static ScenarioRuntime runForUrls(List<String> urls, String steps) {
+        return run(new InMemoryHttpClient(req -> {
+            urls.add(req.getUrlAndPath());
+            return urls.size() == 2 ? InMemoryHttpClient.status(503) : InMemoryHttpClient.json("{}");
+        }), steps);
+    }
+
+    @Test
+    void testConfigureUrlIsTheBaseUntilAUrlStepSetsOne() {
+        List<String> urls = new ArrayList<>();
+        ScenarioRuntime sr = runForUrls(urls, """
+            * configure url = 'http://one/base'
+            * path 'a'
+            * method get
+            * configure retry = { count: 3, interval: 0 }
+            * path 'b'
+            * retry until responseStatus == 200
+            * method get
+            * configure url = 'http://two'
+            * path 'c'
+            * method get
+            * url 'http://step'
+            * method get
+            * configure url = 'http://three'
+            * path 'd'
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("http://one/base/a", "http://one/base/b", "http://one/base/b", "http://two/c",
+                "http://step", "http://step/d"), urls);
+    }
+
+    @Test
+    void testConfigureUrlIsInheritedByACalledFeatureAndAUrlStepIsNot() {
+        List<String> urls = new ArrayList<>();
+        ScenarioRuntime sr = runFeature(new InMemoryHttpClient(req -> {
+            urls.add(req.getUrlAndPath());
+            return InMemoryHttpClient.json("{}");
+        }), """
+            Feature:
+
+            Scenario:
+            * configure url = 'http://one'
+            * url 'http://step'
+            * def isolated = call read('@reads')
+            * def isolated = call read('@configures')
+            * path 'caller'
+            * method get
+
+            Scenario:
+            * call read('@configures')
+            * path 'caller'
+            * method get
+
+            @ignore @reads
+            Scenario:
+            * path 'reads'
+            * method get
+
+            @ignore @configures
+            Scenario:
+            * configure url = 'http://two'
+            * path 'configures'
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("http://one/reads", "http://two/configures", "http://step/caller",
+                "http://two/configures", "http://two/caller"), urls.subList(0, 5));
+    }
+
+    @Test
+    void testConfigureUrlNullLeavesNoUrl() {
+        List<String> urls = new ArrayList<>();
+        ScenarioRuntime sr = runForUrls(urls, """
+            * configure url = 'http://one'
+            * method get
+            * configure url = null
+            * path 'a'
+            * method get
+            """);
+        assertFailedWith(sr, "'url' not set");
+        assertEquals(List.of("http://one"), urls);
+    }
+
+    @Test
+    void testKarateHttpKeptInAVariableFollowsConfigureUrl() {
+        List<String> urls = new ArrayList<>();
+        ScenarioRuntime sr = runForUrls(urls, """
+            * configure url = 'http://one'
+            * def client = karate.http()
+            * client.get()
+            * configure url = 'http://two'
+            * client.get()
+            * client.get()
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("http://one", "http://two", "http://two"), urls);
+    }
+
     @Test
     void testConfigureCallSingleCache() {
         ScenarioRuntime sr = run("""

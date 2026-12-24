@@ -160,6 +160,31 @@ public class KarateHttpConfigureTest {
     }
 
     @Test
+    void cookieTheScriptSetIsSentAloneOverAStoredOneWithAPath() {
+        assertPassed(run(client, """
+            * url 'http://test/login'
+            * method get
+            * karate.http('http://test/items').cookie('sid', 'mine').get()
+            * karate.http('http://test/items').get()
+            """));
+        assertEquals("sid=mine", header(1, "Cookie"));
+        assertEquals("sid=abc123", header(2, "Cookie"));
+    }
+
+    @Test
+    void configuredUrlIsTheBaseWhenNoneIsGiven() {
+        assertPassed(run(client, """
+            * configure url = 'http://test/configured'
+            * karate.http().path('a').get()
+            * karate.http('http://test/given').path('b').get()
+            * url 'http://test/step'
+            * karate.http().path('c').get()
+            """));
+        assertEquals(List.of("GET http://test/configured/a", "GET http://test/given/b", "GET http://test/step/c"),
+                List.of(sent(0), sent(1), sent(2)));
+    }
+
+    @Test
     void headerTheScriptSetWins() {
         assertPassed(run(client, """
             * configure headers = { 'X-One': 'configured', 'X-Two': 'configured', 'Content-Type': 'text/plain' }

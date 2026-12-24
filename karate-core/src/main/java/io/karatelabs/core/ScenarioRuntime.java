@@ -2018,8 +2018,13 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             for (Map.Entry<?, ?> entry : cookies.entrySet()) {
                 String name = entry.getKey().toString();
                 Object cookieData = entry.getValue();
-                if (cookieData instanceof Map) {
-                    cookieJar.put(name, (Map<String, Object>) cookieData);
+                if (cookieData instanceof Map<?, ?> data) {
+                    // Max-Age=0 is the server deleting the cookie; an absent one is Netty's Long.MIN_VALUE
+                    if (data.get(io.karatelabs.http.Cookies.MAX_AGE) instanceof Number age && age.longValue() == 0) {
+                        cookieJar.remove(name);
+                    } else {
+                        cookieJar.put(name, (Map<String, Object>) cookieData);
+                    }
                 }
             }
         }

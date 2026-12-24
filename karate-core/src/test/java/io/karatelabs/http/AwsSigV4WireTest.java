@@ -846,6 +846,27 @@ class AwsSigV4WireTest {
     }
 
     @Test
+    void c07e2_cookie_set_over_a_stored_one_is_sent_and_signed_alone() {
+        failFirst = 1;
+        signedOnTheWire(4, """
+                * url 'BASE/login'
+                * configure cookies = { theme: 'light' }
+                * configure retry = { count: 2, interval: 0 }
+                * retry until responseStatus == 200
+                * method get
+                * url 'BASE/items'
+                * cookie sid = 'mine'
+                * method get
+                * def r = karate.http('BASE/items').cookie('sid', 'mine').get()
+                """);
+        for (int i = 2; i < 4; i++) {
+            assertEquals(1, received.get(i).values("cookie").size());
+            assertEquals(List.of("sid=mine", "theme=dark"), Stream.of(wire(i, "cookie").split("; ")).sorted().toList());
+            assertTrue(signedHeaders(i).contains("cookie"), wire(i, "authorization"));
+        }
+    }
+
+    @Test
     void c07f_cookie_from_shared_apache_store() {
         org.apache.hc.client5.http.cookie.BasicCookieStore store = new org.apache.hc.client5.http.cookie.BasicCookieStore();
         factory = () -> new ApacheHttpClient(store);

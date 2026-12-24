@@ -20,4 +20,4 @@ Feature: fuzzy match markers
     * match doc.order.id == '#? _.startsWith("order-")'
 
     Examples:
-      | karate.mapWithKey(karate.range(0, parseInt(karate.properties['profiling.scenarios'])), 'i') |
+      | karate.mapWithKey(karate.range(0, parseInt(karate.properties['profiling.scenarios']) - 1), 'i') |

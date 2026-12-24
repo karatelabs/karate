@@ -1037,6 +1037,31 @@ class StepHttpTest {
     }
 
     @Test
+    void testACookieTheServerDeletesLeavesTheJar() {
+        List<String> sent = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            sent.add(req.getHeader("Cookie"));
+            HttpResponse resp = json("{}");
+            if (sent.size() == 1) {
+                resp.setHeader("Set-Cookie", java.util.List.of("sid=abc; Path=/"));
+            } else if (sent.size() == 2) {
+                resp.setHeader("Set-Cookie", java.util.List.of("sid=deleted; Path=/; Max-Age=0"));
+            }
+            return resp;
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * method get
+            * method get
+            * method get
+            * configure cookies = { sid: 'fresh' }
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(java.util.Arrays.asList(null, "sid=abc", null, "sid=fresh"), sent);
+    }
+
+    @Test
     void testCookieResetWithConfigureNull() {
         // V1 behavior: configure cookies = null should clear all cookies
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
@@ -2199,6 +2224,49 @@ class StepHttpTest {
             """);
         assertPassed(sr);
         assertEquals(List.of("null", "sid=1", "sid=2"), seen);
+    }
+
+    @Test
+    void testStepCookieIsSentAloneOverAStoredOrConfiguredOneOfItsName() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add("" + req.getHeader("Cookie"));
+            HttpResponse response = json("{}");
+            response.setHeader("Set-Cookie", "sid=abc; Path=/; Domain=test.com");
+            return response;
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * method get
+            * cookie sid = 'mine'
+            * method get
+            * configure cookies = { sid: 'configured' }
+            * cookie sid = 'mine'
+            * method get
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("null", "sid=mine", "sid=mine", "sid=abc"), seen);
+    }
+
+    @Test
+    void testRetryUntilSendsTheStepCookieAloneOnEveryAttempt() {
+        List<String> seen = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            seen.add("" + req.getHeader("Cookie"));
+            HttpResponse response = seen.size() < 3 ? status(503) : json("{}");
+            response.setHeader("Set-Cookie", "sid=" + seen.size() + "; Path=/p" + seen.size());
+            return response;
+        });
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * configure retry = { count: 3, interval: 0 }
+            * cookie sid = 'mine'
+            * retry until responseStatus == 200
+            * method get
+            """);
+        assertPassed(sr);
+        assertEquals(List.of("sid=mine", "sid=mine", "sid=mine"), seen);
     }
 
     @Test
