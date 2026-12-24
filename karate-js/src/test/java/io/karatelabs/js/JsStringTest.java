@@ -410,6 +410,33 @@ class JsStringTest extends EvalBase {
     }
 
     @Test
+    void testNullIndexIsZeroNotMissing() {
+        assertEquals("", eval("'abc'.slice(0, null)"));
+        assertEquals("abc", eval("'abc'.slice(null, undefined)"));
+        assertEquals("ab", eval("'abc'.substring(2, null)"));
+        assertEquals("bc", eval("'abc'.substring(1, undefined)"));
+        assertEquals("", eval("'abc'.substr(1, null)"));
+        assertEquals("bc", eval("'abc'.substr(1, undefined)"));
+        assertEquals(false, eval("'abc'.endsWith('c', null)"));
+        assertEquals(true, eval("'abc'.endsWith('', null)"));
+        assertEquals(true, eval("'abc'.endsWith('c', undefined)"));
+        assertEquals(0, eval("'abca'.lastIndexOf('a', null)"));
+        assertEquals(3, eval("'abca'.lastIndexOf('a', undefined)"));
+    }
+
+    @Test
+    void testSplitLimitCoercion() {
+        assertEquals(List.of(), eval("'a,b,c'.split(',', null)"));
+        assertEquals(List.of("a", "b", "c"), eval("'a,b,c'.split(',', undefined)"));
+        assertEquals(List.of(), eval("'a1b'.split(/1/, null)"));
+        assertEquals(List.of(), eval("'abc'.split(undefined, 0)"));
+        assertEquals(List.of("a", "b"), eval("'a,b,c'.split(',', '2')"));
+        assertEquals(List.of("a", "b"), eval("'a,b,c'.split(',', [2])"));
+        assertEquals(List.of("a", "b"), eval("'a,b,c'.split(',', { valueOf: function(){ return 2 } })"));
+        assertEquals("boom", eval("try { 'a,b'.split(',', { valueOf: function(){ throw 'boom' } }) } catch (e) { e }"));
+    }
+
+    @Test
     void testRepeatTruncatesCountBeforeRangeCheck() {
         assertEquals("", eval("'abc'.repeat(-0.9)"));
         assertEquals("abc", eval("'abc'.repeat(1.9)"));

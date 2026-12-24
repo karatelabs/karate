@@ -115,14 +115,17 @@ class JsStringPrototype extends Prototype {
     // converts through its valueOf / toString. One that throws leaves the error
     // pending on the context, and whatever the method then returns is discarded.
     private static int argInt(Object[] args, int idx, int defaultValue, Context context) {
-        if (idx >= args.length) return defaultValue;
-        Object arg = args[idx];
-        if (arg == null || arg == Terms.UNDEFINED) return defaultValue;
-        double d = argNumber(arg, context);
+        if (!hasArg(args, idx)) return defaultValue;
+        double d = argNumber(args[idx], context);
         if (Double.isNaN(d)) return 0;
         if (d > Integer.MAX_VALUE) return Integer.MAX_VALUE;
         if (d < Integer.MIN_VALUE) return Integer.MIN_VALUE;
         return (int) d;
+    }
+
+    /** An optional argument that was given: an explicit undefined is the default, as if omitted; a null is not. */
+    private static boolean hasArg(Object[] args, int idx) {
+        return args.length > idx && args[idx] != Terms.UNDEFINED;
     }
 
     private static double argNumber(Object arg, Context context) {
@@ -154,6 +157,12 @@ class JsStringPrototype extends Prototype {
 
     private Object split(Context context, Object[] args) {
         String s = thisString(context, "split");
+        // lim is ToUint32(limit) — `'a,b'.split(',', -1)` keeps everything.
+        long limit = -1; // -1 = unlimited
+        if (hasArg(args, 1)) {
+            limit = Terms.toUint32(argNumber(args[1], context));
+            if (limit == 0) return new JsArray(new ArrayList<>());
+        }
         // JS semantics:
         //   str.split() / str.split(undefined) → [str]
         //   str.split('') → each char as element
@@ -164,12 +173,6 @@ class JsStringPrototype extends Prototype {
             JsArray single = new JsArray(new ArrayList<>(1));
             single.list.add(s);
             return single;
-        }
-        // lim is ToUint32(limit) — `'a,b'.split(',', -1)` keeps everything.
-        long limit = -1; // -1 = unlimited
-        if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
-            limit = Terms.toUint32(args[1]);
-            if (limit == 0) return new JsArray(new ArrayList<>());
         }
         if (args[0] instanceof JsRegex regex) {
             return regexSplit(s, regex, limit);
@@ -291,7 +294,7 @@ class JsStringPrototype extends Prototype {
     private Object endsWith(Context context, Object[] args) {
         String s = thisString(context, "endsWith");
         String search = argString(args, 0, context);
-        if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
+        if (hasArg(args, 1)) {
             // spec clamps endPosition into [0, length] — a negative one is an
             // empty prefix, not a Java substring error
             int endPosition = Math.max(0, Math.min(argInt(args, 1, s.length(), context), s.length()));
@@ -310,7 +313,7 @@ class JsStringPrototype extends Prototype {
     private Object lastIndexOf(Context context, Object[] args) {
         String s = thisString(context, "lastIndexOf");
         String search = argString(args, 0, context);
-        if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
+        if (hasArg(args, 1)) {
             // spec reads a NaN position as +Infinity here, not as 0
             double d = argNumber(args[1], context);
             int from = Double.isNaN(d) ? s.length() : (int) Math.max(0, Math.min(d, s.length()));
@@ -417,7 +420,7 @@ class JsStringPrototype extends Prototype {
         if (start >= len) return "";
         int defaultLength = len - start;
         int length;
-        if (args.length > 1 && args[1] != null && args[1] != Terms.UNDEFINED) {
+        if (hasArg(args, 1)) {
             length = argInt(args, 1, defaultLength, context);
         } else {
             length = defaultLength;
