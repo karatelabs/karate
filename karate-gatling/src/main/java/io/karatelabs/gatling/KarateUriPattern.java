@@ -25,6 +25,7 @@ package io.karatelabs.gatling;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -62,7 +63,7 @@ public final class KarateUriPattern {
      * @return the pause duration in milliseconds, or 0 if not specified
      */
     public int getPauseFor(String method) {
-        return methodPauses.getOrDefault(method.toUpperCase(), 0);
+        return methodPauses.getOrDefault(method.toUpperCase(Locale.ROOT), 0);
     }
 
     /**

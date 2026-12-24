@@ -32,6 +32,7 @@ import io.karatelabs.js.Terms;
 import io.karatelabs.parser.Node;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
@@ -228,7 +229,7 @@ public class Expect implements SimpleObject {
             return "array";
         }
         String type = Terms.typeOf(value);
-        return "object".equals(type) ? Terms.toStringTag(value).toLowerCase() : type;
+        return "object".equals(type) ? Terms.toStringTag(value).toLowerCase(Locale.ROOT) : type;
     }
 
     @SuppressWarnings("unchecked")
@@ -237,7 +238,7 @@ public class Expect implements SimpleObject {
             case "not" -> new Expect(subject, !negated, onResult, throwOnFailure, contextSupplier).expectToBe;
             case "that", "and", "which" -> this;
             case "a", "an" -> handleChainable(rhs -> {
-                String expected = String.valueOf(rhs).toLowerCase();
+                String expected = String.valueOf(rhs).toLowerCase(Locale.ROOT);
                 String actual = typeName(subject);
                 return expected.equals(actual) ? null : "actual: " + actual + ", expected: " + expected;
             });

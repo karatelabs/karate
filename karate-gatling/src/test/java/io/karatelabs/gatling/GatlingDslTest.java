@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 
 import static io.karatelabs.gatling.KarateDsl.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,6 +69,19 @@ public class GatlingDslTest {
         assertEquals(20, p.pauseFor("/cats", "post"));
         assertEquals(0, p.pauseFor("/cats", "delete"));  // Not configured
         assertEquals(0, p.pauseFor("/cats/{id}", "get")); // nil() means 0
+    }
+
+    @Test
+    void testPauseForOptionsOnATurkishJvm() {
+        Locale saved = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            KarateProtocol p = karateProtocol(uri("/cats").pauseFor(method("options", 10)).build()).build();
+            assertEquals(10, p.pauseFor("/cats", "OPTIONS"));
+            assertEquals(10, p.pauseFor("/cats", "options"));
+        } finally {
+            Locale.setDefault(saved);
+        }
     }
 
     @Test

@@ -23,6 +23,8 @@
  */
 package io.karatelabs.gatling;
 
+import java.util.Locale;
+
 /**
  * Represents a pause duration for a specific HTTP method.
  * Used with URI patterns to define method-specific pauses after requests.
@@ -39,7 +41,7 @@ public record MethodPause(String method, int pauseMillis) {
         if (pauseMillis < 0) {
             throw new IllegalArgumentException("pauseMillis cannot be negative");
         }
-        method = method.toUpperCase();
+        method = method.toUpperCase(Locale.ROOT);
     }
 
 }

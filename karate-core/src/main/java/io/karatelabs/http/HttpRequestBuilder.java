@@ -697,7 +697,7 @@ public class HttpRequestBuilder implements SimpleObject {
                 curlMethod = "GET";
             }
         }
-        sb.append(" -X ").append(curlMethod.toUpperCase());
+        sb.append(" -X ").append(curlMethod.toUpperCase(Locale.ROOT));
 
         // a preview applies auth before the URL is written, as a handler may place its credential in the query
         final String previewArgument = preview && authHandler != null ? authHandler.toCurlPreview(effectivePlatform) : null;
@@ -734,8 +734,8 @@ public class HttpRequestBuilder implements SimpleObject {
         if (headers != null && !headers.isEmpty()) {
             headers.forEach((name, values) -> {
                 // Skip Authorization header if auth handler provided a curl argument
-                boolean skipAuth = authArgument != null && "authorization".equals(name.toLowerCase());
-                if (!skipAuth && !CURL_IGNORED_HEADERS.contains(name.toLowerCase())) {
+                boolean skipAuth = authArgument != null && "authorization".equals(name.toLowerCase(Locale.ROOT));
+                if (!skipAuth && !CURL_IGNORED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
                     if (values != null && !values.isEmpty()) {
                         values.forEach(value -> {
                             if (value != null) {
@@ -790,7 +790,7 @@ public class HttpRequestBuilder implements SimpleObject {
             // For non-GET requests with parameters but no body, treat as form data
             String contentType = getContentType();
             boolean isUrlEncoded = contentType != null &&
-                contentType.toLowerCase().contains("application/x-www-form-urlencoded");
+                contentType.toLowerCase(Locale.ROOT).contains("application/x-www-form-urlencoded");
 
             sb.append(lineContinuation).append("  ");
             Iterator<Map.Entry<String, List<String>>> paramsIterator = params.entrySet().iterator();

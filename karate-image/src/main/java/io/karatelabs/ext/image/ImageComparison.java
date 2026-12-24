@@ -172,7 +172,7 @@ public class ImageComparison {
         failureThreshold = getDouble("failureThreshold", defaultFailureThreshold);
         result.put("failureThreshold", failureThreshold);
 
-        String engineConfig = getString("engine", defaultEngine).toLowerCase().replaceAll("[^a-z,|]", "");
+        String engineConfig = getString("engine", defaultEngine).toLowerCase(Locale.ROOT).replaceAll("[^a-z,|]", "");
         result.put("engine", engineConfig);
 
         if (engineConfig.contains("|")) {
@@ -365,7 +365,7 @@ public class ImageComparison {
         io.github.t12y.resemble.Options opts;
 
         String ignoreOption = getString("ignore", "less");
-        switch (ignoreOption.toLowerCase().replaceAll("[^a-z]", "")) {
+        switch (ignoreOption.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "")) {
             case "nothing":
                 opts = io.github.t12y.resemble.Options.ignoreNothing();
                 break;

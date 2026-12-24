@@ -445,6 +445,8 @@ public interface RunListenerFactory {
 
 `HttpRunEvent` gives access to `request`, `response`, `scenarioRuntime`, and `getCurrentStep()`. Return `false` from `HTTP_ENTER` to skip/mock the request.
 
+Each attempt sends the one request built just before its `HTTP_ENTER`: a listener changes what goes out through `event.request()`, not through the scenario's request builder. An attempt whose call fails fires `HTTP_ENTER` with no `HTTP_EXIT`, including one inside a `retry until` that later passes. Under `retry until`, `configure` (`cookies`, `headers`, their functions, `auth`, and stored cookies) is applied again for every attempt, on top of what the steps set.
+
 **Source files:** `RunEventType.java`, `RunEvent.java`, `HttpRunEvent.java`, `StepRunEvent.java`, `RunListener.java`, `RunListenerFactory.java`
 
 ### Failure hooks

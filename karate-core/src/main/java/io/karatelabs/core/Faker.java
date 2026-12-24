@@ -29,6 +29,7 @@ import io.karatelabs.js.SimpleObject;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -107,13 +108,13 @@ public class Faker implements SimpleObject {
 
             // Contact
             case "email" -> Args.invoke(() -> {
-                String first = FIRST_NAMES[RANDOM.nextInt(FIRST_NAMES.length)].toLowerCase();
+                String first = FIRST_NAMES[RANDOM.nextInt(FIRST_NAMES.length)].toLowerCase(Locale.ROOT);
                 String domain = EMAIL_DOMAINS[RANDOM.nextInt(EMAIL_DOMAINS.length)];
                 return first + RANDOM.nextInt(100) + "@" + domain;
             });
             case "userName" -> Args.invoke(() -> {
-                String first = FIRST_NAMES[RANDOM.nextInt(FIRST_NAMES.length)].toLowerCase();
-                String last = LAST_NAMES[RANDOM.nextInt(LAST_NAMES.length)].toLowerCase();
+                String first = FIRST_NAMES[RANDOM.nextInt(FIRST_NAMES.length)].toLowerCase(Locale.ROOT);
+                String last = LAST_NAMES[RANDOM.nextInt(LAST_NAMES.length)].toLowerCase(Locale.ROOT);
                 return first + "." + last;
             });
             case "phoneNumber" -> Args.invoke(() ->

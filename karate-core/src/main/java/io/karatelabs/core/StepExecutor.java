@@ -2742,6 +2742,7 @@ public class StepExecutor {
                 } catch (RuntimeException e) {
                     // a call that fails is an attempt that did not meet the condition
                     if (retryCount + 1 == maxRetries) {
+                        logger.warn("retry failed after {} attempts: {}", maxRetries, retryUntil);
                         throw e;
                     }
                     logger.warn("http call failed: {}", e.getMessage());

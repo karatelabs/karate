@@ -1155,7 +1155,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
             // Copy headers except those that will be auto-set
             if (currentRequest.getHeaders() != null) {
                 currentRequest.getHeaders().forEach((name, values) -> {
-                    String lowerName = name.toLowerCase();
+                    String lowerName = name.toLowerCase(Locale.ROOT);
                     // Skip headers that are auto-managed
                     if (!lowerName.equals("content-length") && !lowerName.equals("host")
                             && !lowerName.equals("transfer-encoding")) {

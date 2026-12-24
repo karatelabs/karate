@@ -502,10 +502,10 @@ public class FeatureResult {
         Console.println(Console.grey("-".repeat(57)));
         Console.println("feature: " + featureLine);
         if (skipped > 0) {
-            Console.println(String.format("scenarios: %2d | passed: %2d | skipped: %2d | %s | time: %.4f",
+            Console.println(String.format(Locale.ROOT, "scenarios: %2d | passed: %2d | skipped: %2d | %s | time: %.4f",
                     total, passed, skipped, status, secs));
         } else {
-            Console.println(String.format("scenarios: %2d | passed: %2d | %s | time: %.4f",
+            Console.println(String.format(Locale.ROOT, "scenarios: %2d | passed: %2d | %s | time: %.4f",
                     total, passed, status, secs));
         }
         Console.println(Console.grey("=".repeat(57)));

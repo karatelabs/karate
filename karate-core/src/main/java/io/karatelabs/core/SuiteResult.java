@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class SuiteResult {
@@ -319,7 +320,7 @@ public class SuiteResult {
                 ? threadTimeSecs / (elapsedSecs * threadCount)
                 : 1.0;
 
-        Console.println(String.format("elapsed: %6.2fs | threads: %3d | efficiency: %.2f",
+        Console.println(String.format(Locale.ROOT, "elapsed: %6.2fs | threads: %3d | efficiency: %.2f",
                 elapsedSecs, threadCount, efficiency));
 
         // Feature stats

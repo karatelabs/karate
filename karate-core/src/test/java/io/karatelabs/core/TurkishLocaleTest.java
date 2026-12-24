@@ -26,7 +26,9 @@ package io.karatelabs.core;
 import io.karatelabs.common.Json;
 import io.karatelabs.driver.PageLoadStrategy;
 import io.karatelabs.driver.cdp.CdpDriverOptions;
+import io.karatelabs.http.BasicAuthHandler;
 import io.karatelabs.http.HttpRequest;
+import io.karatelabs.http.HttpRequestBuilder;
 import io.karatelabs.output.LogContext;
 import io.karatelabs.output.LogLevel;
 import org.junit.jupiter.api.AfterEach;
@@ -117,6 +119,42 @@ class TurkishLocaleTest {
             * def xml = <ID>I</ID>
             * match karate.lowerCase(xml) == <id>i</id>
             """));
+    }
+
+    @Test
+    void fakerEmailsAndUserNamesAreAscii() {
+        // enough draws to reach the one first name that starts with I
+        assertPassed(run("""
+            * def emails = karate.repeat(500, () => karate.faker.email())
+            * match each emails == '#regex [a-z]+[0-9]+@[a-z.]+'
+            * def names = karate.repeat(500, () => karate.faker.userName())
+            * match each names == '#regex [a-z]+[.][a-z]+'
+            """));
+    }
+
+    @Test
+    void expectTakesATypeNameInAnyCase() {
+        assertPassed(run("""
+            * karate.expect(BigInt(5)).to.be.a('BigInt')
+            * karate.expect('hello').to.be.a('STRING')
+            """));
+    }
+
+    @Test
+    void curlKeepsTheMethodAndDropsHeadersInAnyCase() {
+        HttpRequestBuilder http = new HttpRequestBuilder(null);
+        http.url("http://test");
+        http.method("options");
+        http.header("AUTHORIZATION", "stale");
+        http.header("CONNECTION", "close");
+        http.header("X-ID", "1");
+        http.auth(new BasicAuthHandler("user", "pass"));
+        String preview = http.toCurlCommandPreview();
+        assertTrue(preview.contains("-X OPTIONS"), preview);
+        String curl = http.toCurlCommand();
+        assertFalse(curl.contains("AUTHORIZATION"), curl);
+        assertFalse(curl.contains("CONNECTION"), curl);
+        assertTrue(curl.contains("X-ID: 1"), curl);
     }
 
     @Test

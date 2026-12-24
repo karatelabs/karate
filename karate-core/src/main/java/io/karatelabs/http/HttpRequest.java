@@ -789,7 +789,7 @@ public class HttpRequest implements SimpleObject {
         builder.method(method);
         if (headers != null) {
             headers.forEach((name, values) -> {
-                String lowerName = name.toLowerCase();
+                String lowerName = name.toLowerCase(Locale.ROOT);
                 if (!lowerName.equals("content-length") && !lowerName.equals("host")
                         && !lowerName.equals("transfer-encoding")) {
                     builder.header(name, values);

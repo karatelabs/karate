@@ -200,6 +200,18 @@ class ImageComparisonTest {
     }
 
     @Test
+    void testEngineNameOnATurkishJvm() {
+        Locale saved = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        try {
+            Map<String, Object> result = ImageComparison.run(R_1x1_IMG, R_1x1_IMG, opts("engine", "SSIM", "windowSize", 1), opts());
+            assertEquals("ssim", result.get("engine"));
+        } finally {
+            Locale.setDefault(saved);
+        }
+    }
+
+    @Test
     void testInvalidEngine() {
         Map<String, Object> result = ImageComparison.run(R_1x1_IMG, R_1x1_IMG, opts("engine", "ng"), opts());
 
