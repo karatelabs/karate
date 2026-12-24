@@ -193,19 +193,26 @@ public class KarateExecutor {
 
             @Override
             public String getPerfEventName(HttpRequest request, ScenarioRuntime runtime) {
+                String method = request != null ? request.getMethod() : "GET";
+
                 // Use protocol's name resolver if configured
                 if (protocol != null && protocol.getNameResolver() != null) {
                     Map<String, Object> vars = runtime != null ? runtime.getAllVariables() : new HashMap<>();
                     String customName = protocol.getNameResolver().apply(request, vars);
-                    if (customName != null) return customName;
+                    if (customName != null) {
+                        pauseBefore(customName, method);
+                        return customName;
+                    }
                 }
 
                 // Default: use URI path matching
-                String method = request != null ? request.getMethod() : "GET";
                 String path = extractPath(request);
                 if (protocol != null) {
                     String matched = protocol.resolveName(path);
-                    if (matched != null) return method + " " + matched;
+                    if (matched != null) {
+                        pauseBefore(matched, method);
+                        return method + " " + matched;
+                    }
                 }
 
                 // Fallback: method + path
@@ -216,13 +223,16 @@ public class KarateExecutor {
             public void reportPerfEvent(PerfEvent event) {
                 if (silent) return;
                 reporter.reportPerfEvent(scenario, groups, event);
+            }
 
-                // Apply pause if configured
-                if (protocol != null) {
-                    int pauseMs = protocol.pauseFor(event.getName(), null);
-                    if (pauseMs > 0) {
-                        pause(pauseMs);
-                    }
+            /**
+             * Applies the pause configured for a request that is about to be sent. Not done when its event is
+             * reported, which is only after the next request. A silent (warm-up) run is paced as well.
+             */
+            private void pauseBefore(String uriPattern, String method) {
+                int pauseMs = protocol.pauseFor(uriPattern, method);
+                if (pauseMs > 0) {
+                    pause(pauseMs);
                 }
             }
 

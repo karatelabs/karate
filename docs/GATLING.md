@@ -275,6 +275,12 @@ what Gatling's own `pause()` achieves by scheduling on the event loop — the us
 no thread while it waits. `PerfHook.submit` is a synchronous `run()`; the hop off the event
 loop happens once, in the action, not per task.
 
+A `pauseFor` delay is applied before the matching request is sent, so it is not in the
+response time, and before each attempt of a `retry until`, on top of the retry interval. It
+is looked up by the matched URI pattern (or the name a `nameResolver` returned) and the HTTP
+method. The request is built and signed before the pause, as in v1, so a delay long enough to
+outlast a signature or token belongs in the feature, as `karate.pause()`.
+
 ```gherkin
 * karate.pause(5000)
 ```

@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.karatelabs.gatling.KarateDsl.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -258,5 +259,38 @@ class KarateExecutorTest {
         CatsMockServer.start();
         List<String[]> events = runCapturing("classpath:features/perf-call-child-http-fail.feature");
         assertEquals(List.of("POST /cats KO"), describe(events));
+    }
+
+    /** Runs a GET of /cats, which has a pause of 60 ms, and returns the name it is reported under. */
+    private static String runPaused(KarateProtocolBuilder builder) {
+        CatsMockServer.start();
+        List<String> names = new ArrayList<>();
+        List<Long> starts = new ArrayList<>();
+        GatlingStatsReporter reporter =
+                (scenario, groups, requestName, startTime, endTime, ok, statusCode, errorMessage) -> {
+                    names.add(requestName);
+                    starts.add(startTime);
+                };
+        KarateExecutor.ExecutionResult result =
+                new KarateExecutor("classpath:features/perf-pause.feature", null, builder.build(), false)
+                        .execute(new HashMap<>(), new HashMap<>(), reporter, "test", NO_GROUPS);
+        assertTrue(result.success);
+        assertEquals(2, names.size(), "events: " + names);
+        // the pause is before the request, and not in its response time (some slack for the clock)
+        long waited = starts.get(1) - starts.get(0);
+        assertTrue(waited >= 50, "request sent after " + waited + " ms");
+        return names.get(1);
+    }
+
+    @Test
+    void pauseForIsAppliedBeforeTheRequest() {
+        assertEquals("GET /cats", runPaused(karateProtocol(
+                uri("/cats").pauseFor(method("get", 60)).build())));
+    }
+
+    @Test
+    void pauseForIsLookedUpByTheNameOfTheResolver() {
+        assertEquals("/cats", runPaused(karateProtocol(
+                uri("/cats").pauseFor(method("get", 60)).build()).nameResolver((req, vars) -> req.getPath())));
     }
 }
