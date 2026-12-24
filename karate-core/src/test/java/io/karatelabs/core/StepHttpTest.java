@@ -1481,6 +1481,24 @@ class StepHttpTest {
     }
 
     @Test
+    void testKarateResponseBytesFollowTheResponseVariable() {
+        // the bytes stay as received until the response is changed, and responseBytes never changes
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> json("{ \"id\" : 1 }"));
+
+        ScenarioRuntime sr = run(client, """
+            * url 'http://test'
+            * method get
+            * string received = '{ "id" : 1 }'
+            * match karate.response.bodyString == received
+            * match new java.lang.String(responseBytes) == received
+            * set response.id = 2
+            * match karate.response.bodyString == '{"id":2}'
+            * match new java.lang.String(responseBytes) == received
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
     void testCharsetIsAddedToEveryRequestOfAScenarioAndStaysOffOnceConfiguredNull() {
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
             String contentType = req.getHeader("Content-Type");

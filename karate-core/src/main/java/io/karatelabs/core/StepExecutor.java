@@ -2651,13 +2651,15 @@ public class StepExecutor {
     }
 
     private void setResponseVariables(HttpResponse response) {
+        // read before the conversion: after it, every read writes the converted body back to look for a change
+        byte[] responseBytes = response.getBodyBytes();
         Object body = response.getBodyConverted();
         runtime.setVariable("response", body);
         runtime.setVariable("responseStatus", response.getStatus());
         runtime.setVariable("responseHeaders", response.getHeaders());
         runtime.setVariable("responseTime", response.getResponseTime());
         // Hidden variables (accessible but not in getAllVariables())
-        runtime.setHiddenVariable("responseBytes", response.getBodyBytes());
+        runtime.setHiddenVariable("responseBytes", responseBytes);
         runtime.setHiddenVariable("responseStatusText", response.getStatusText());
         Object responseCookies = response.getCookies();
         runtime.setHiddenVariable("responseCookies", responseCookies);
