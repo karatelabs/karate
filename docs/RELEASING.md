@@ -135,6 +135,7 @@ on one, so the release does **not** block on CVEs. `cve.yml` is the gate: it fai
   ```
 - [ ] Move any remaining open issues to the next milestone
 - [ ] Close the GitHub milestone for `X.Y.Z`
+- [ ] If a published security advisory names `X.Y.Z` as its patched version before the release existed, confirm that the released version matches, and edit the advisory's patched version and affected range if the fix shipped under another number. Pending for 2.1.6: [GHSA-gr5r-8g9f-3692](https://github.com/karatelabs/karate/security/advisories/GHSA-gr5r-8g9f-3692) (tracked in #3213) was published with `patched_versions: 2.1.6` and range `>= 1.5.0, < 2.1.6` while 2.1.6 was unreleased — remove this sentence once checked.
 
 ## 6. Update karate.sh CLI Manifest
 
