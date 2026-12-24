@@ -2670,11 +2670,14 @@ public class StepExecutor {
     @SuppressWarnings("unchecked")
     private void addConfigured(HttpRequestBuilder http, KarateConfig config, boolean soap12, boolean scripted) {
         Set<String> scriptHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        boolean scriptAuth = false;
         if (scripted) {
             // read before a build below adds a Content-Type or Cookie of its own
             scriptHeaders.addAll(http.getHeaders().keySet());
-            if (http.getAuthConfig() != null) {
-                http.auth(buildAuthHandler(http.getAuthConfig(), http.getUrl()));
+            scriptAuth = http.isAuthSet() || scriptHeaders.contains("Authorization");
+            if (http.isAuthNone()) {
+                // no auth is no configured Authorization header either
+                scriptHeaders.add("Authorization");
             }
         }
 
@@ -2703,7 +2706,8 @@ public class StepExecutor {
         Map<String, Object> headers = null;
         if (configHeaders instanceof JavaCallable headersFn) {
             // Build request first so function can access current state (for signing etc.)
-            HttpRequest request = http.build();
+            // a script's own auth signs once, after the function's headers are in: the DSL lane's order
+            HttpRequest request = scripted ? http.buildWithoutAuth() : http.build();
             Object result = headersFn.call(null, request);
             if (result instanceof Map<?, ?> headersMap) {
                 headers = (Map<String, Object>) headersMap;
@@ -2724,7 +2728,10 @@ public class StepExecutor {
         }
 
         // Apply configured auth handler
-        if (scripted && (http.isAuthSet() || scriptHeaders.contains("Authorization"))) {
+        if (scriptAuth) {
+            if (http.getAuthConfig() != null) {
+                http.auth(buildAuthHandler(http.getAuthConfig(), http.getUrl()));
+            }
             return;
         }
         AuthHandler authHandler = buildAuthHandler(config.getAuth(), http.getUrl());

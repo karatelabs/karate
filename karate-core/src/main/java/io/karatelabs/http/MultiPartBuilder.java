@@ -73,7 +73,18 @@ public class MultiPartBuilder {
         this.boundary = boundary;
     }
 
-    public Map<String, List<String>> getFormFields() {
+    /** The last value of each url-encoded form field, or null when there is none. */
+    public Map<String, Object> getFormFields() {
+        if (formFields == null) {
+            return null;
+        }
+        Map<String, Object> last = new HashMap<>();
+        formFields.forEach((name, values) -> last.put(name, values.getLast()));
+        return last;
+    }
+
+    /** Every value of each url-encoded form field, in the order given, or null when there is none. */
+    public Map<String, List<String>> getFormFieldValues() {
         return formFields;
     }
 

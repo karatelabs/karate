@@ -108,7 +108,12 @@ public class AwsSigV4AuthHandler implements AuthHandler {
     @Override
     public void apply(HttpRequestBuilder builder) {
         SentUrl url = SentUrl.of(builder.getUri());
-        builder.header("Host", url.hostAndPort());
+        // a Host the user set is signed and sent as set; with none, or this handler's own from an earlier build, the URL's
+        String host = builder.getHeader("Host");
+        if (host == null || host.equals(builder.authHost) || builder.isHostFromUri()) {
+            builder.authHost = url.hostAndPort();
+            builder.header("Host", builder.authHost);
+        }
         Map<String, List<String>> headers = new LinkedHashMap<>();
         for (String name : builder.getHeaders().keySet()) {
             headers.put(name, builder.getHeaderValues(name));
@@ -138,7 +143,11 @@ public class AwsSigV4AuthHandler implements AuthHandler {
     @Override
     public void resign(HttpRequest request) {
         SentUrl url = SentUrl.of(request.getUrlAndPath());
-        replace(request, "Host", url.hostAndPort());
+        String host = request.getHeader("Host");
+        if (host == null || host.equals(request.authHost) || request.isHostFromUri()) {
+            request.authHost = url.hostAndPort();
+            replace(request, "Host", request.authHost);
+        }
         Map<String, List<String>> headers = new LinkedHashMap<>();
         request.getHeaders().forEach((name, values) -> {
             if (values != null && !values.isEmpty()) { // the client sends none for these

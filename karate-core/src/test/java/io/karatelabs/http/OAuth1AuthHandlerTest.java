@@ -477,10 +477,25 @@ class OAuth1AuthHandlerTest {
                 assertEquals("name=x", new String(response.getRequest().getBody(), StandardCharsets.UTF_8));
                 response = send("PUT", config, b -> b.bodyJson("{\"a\":1}"), r -> r.getBody()[2] = 'b');
                 assertEquals(200, response.getStatus(), on + " body hash: " + response.getBodyString());
-                response = send("PUT", config, b -> b.bodyJson("{\"a\":1}"), r -> r.putHeader("X-New", "n"));
+                response = send("PUT", config, b -> b.bodyJson("{\"a\":1}"), r -> {
+                    r.putHeader("X-New", "n");
+                    r.setHeaders(Map.copyOf(r.getHeaders()));
+                    r.setMethod("PATCH");
+                });
                 assertEquals(200, response.getStatus(), on + " header: " + response.getBodyString());
+                assertEquals("PATCH", response.getRequest().getMethod());
             }
         }
+    }
+
+    @Test
+    void protocolParamsPutInTheQueryAreNotKeptInTheBuildersUrl() {
+        HttpRequestBuilder http = new HttpRequestBuilder(null).url("http://h.test/a?x=1").method("GET")
+                .auth(new OAuth1AuthHandler(config("consumerKey", "k", "consumerSecret", "s", "addParamsTo", "query")));
+        assertTrue(http.build().getUrlAndPath().contains("oauth_signature="));
+        assertEquals("http://h.test/a?x=1", http.getUrl());
+        assertTrue(http.toCurlCommand().contains("oauth_signature="));
+        assertEquals("http://h.test/a?x=1", http.getUrl());
     }
 
     @Test

@@ -75,6 +75,7 @@ public class HttpRequest implements SimpleObject {
     private boolean defaultUserAgent = true;
     private boolean defaultHost = true;
     private boolean hostFromUri;
+    String authHost; // see HttpRequestBuilder.authHost
     private boolean logDetails = true;
 
     /**

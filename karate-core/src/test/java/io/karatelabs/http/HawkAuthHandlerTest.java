@@ -160,10 +160,29 @@ class HawkAuthHandlerTest {
         String mac = Base64.getEncoder().encodeToString(JwtAuthHandler.hmac("HS256",
                 config().get("authKey").toString().getBytes(StandardCharsets.UTF_8), normalized.getBytes(StandardCharsets.UTF_8)));
         assertTrue(request.getHeader("Authorization").endsWith("mac=\"" + mac + "\""), request.getHeader("Authorization"));
-        String built = request.getHeader("Authorization");
         request.putHeader("X-New", "n");
+        request.setHeaders(Map.copyOf(request.getHeaders()));
+        request.setMethod("POST");
         http.send(request);
-        assertEquals(built, request.getHeader("Authorization"));
+        mac = Base64.getEncoder().encodeToString(JwtAuthHandler.hmac("HS256",
+                config().get("authKey").toString().getBytes(StandardCharsets.UTF_8),
+                normalized.replace("\nGET\n", "\nPOST\n").getBytes(StandardCharsets.UTF_8)));
+        assertTrue(request.getHeader("Authorization").endsWith("mac=\"" + mac + "\""), request.getHeader("Authorization"));
+    }
+
+    @Test
+    void aRequestBuiltBeforeARestoreOrByAnotherBuilderIsNotSignedAgain() {
+        HttpRequestBuilder http = new HttpRequestBuilder(new InMemoryHttpClient());
+        HttpRequest request = http.url("http://h.test/a").method("GET").auth(new HawkAuthHandler(config())).build();
+        String built = request.getHeader("Authorization");
+        HttpRequestBuilder copy = http.copy();
+        HttpRequestBuilder fork = http.forkNewBuilder().auth(new HawkAuthHandler(config("authId", "fork")));
+        http.restoreFrom(new HttpRequestBuilder(null).url("http://h.test/b").auth(new HawkAuthHandler(config("authId", "other"))));
+        request.setMethod("POST");
+        for (HttpRequestBuilder builder : List.of(http, copy, fork)) {
+            builder.send(request);
+            assertEquals(built, request.getHeader("Authorization"));
+        }
     }
 
 }

@@ -7,6 +7,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,6 +21,17 @@ class MultiPartBuilderTest {
 
     private static String body(MultiPartBuilder builder) {
         return new String(builder.build(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void testFormFieldsAnswersTheLastValueAndFormFieldValuesEveryValue() {
+        MultiPartBuilder builder = new MultiPartBuilder(false, null);
+        assertNull(builder.getFormFields());
+        assertNull(builder.getFormFieldValues());
+        builder.part("a", "1").part("a", "2").part("b", "3");
+        Map<String, Object> last = builder.getFormFields();
+        assertEquals(Map.of("a", "2", "b", "3"), last);
+        assertEquals(Map.of("a", List.of("1", "2"), "b", List.of("3")), builder.getFormFieldValues());
     }
 
     @Test

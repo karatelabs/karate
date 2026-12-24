@@ -61,6 +61,7 @@ public class HttpRequestBuilder implements SimpleObject {
     private Built built; // what the last build signed, kept for a handler that signs over the request
     private String retryUntil;
     private boolean hostFromUri;
+    String authHost; // the Host a signing handler wrote from the URL: one that differs is the user's
 
     private final HttpClient client;
 
@@ -86,6 +87,7 @@ public class HttpRequestBuilder implements SimpleObject {
         built = null;
         retryUntil = null;
         hostFromUri = false;
+        authHost = null;
     }
 
     void signedWith(OAuth2Token token) {
@@ -124,6 +126,11 @@ public class HttpRequestBuilder implements SimpleObject {
     public HttpRequestBuilder copy() {
         // a copy is a snapshot (retry restores from it): every attempt sends one resolved body
         resolveBody();
+        return detached();
+    }
+
+    // this builder's state on a builder of its own, the body left unresolved
+    private HttpRequestBuilder detached() {
         HttpRequestBuilder hrb = new HttpRequestBuilder(client);
         hrb.configSupplier = configSupplier;
         hrb.beforeInvoke = beforeInvoke;
@@ -137,6 +144,7 @@ public class HttpRequestBuilder implements SimpleObject {
         hrb.headers = headers == null ? null : new LinkedHashMap<>(headers);
         hrb.multiPart = multiPart;
         hrb.body = body;
+        hrb.bodyResolver = bodyResolver;
         hrb.cookies = cookies == null ? null : new HashSet<>(cookies);
         hrb.charset = charset;
         hrb.authHandler = authHandler;
@@ -144,6 +152,7 @@ public class HttpRequestBuilder implements SimpleObject {
         hrb.authConfig = authConfig;
         hrb.retryUntil = retryUntil;
         hrb.hostFromUri = hostFromUri;
+        hrb.authHost = authHost;
         return hrb;
     }
 
@@ -161,12 +170,26 @@ public class HttpRequestBuilder implements SimpleObject {
         this.authHandler = source.authHandler;
         this.authSet = source.authSet;
         this.authConfig = source.authConfig;
+        // what the last build signed is not what the restored auth would sign
+        this.signedWith = null;
+        this.built = null;
         this.retryUntil = source.retryUntil;
         this.hostFromUri = source.hostFromUri;
+        this.authHost = source.authHost;
     }
 
     public HttpRequest build() {
-        buildInternal();
+        return build(true);
+    }
+
+    /** The request as it stands with no auth applied: what a {@code configure headers} function is shown before a script's own auth signs. */
+    public HttpRequest buildWithoutAuth() {
+        return build(false);
+    }
+
+    private HttpRequest build(boolean auth) {
+        String base = url;
+        buildInternal(auth);
         HttpRequest request = new HttpRequest();
         request.setMethod(method);
         request.setUrl(getUri());
@@ -177,16 +200,18 @@ public class HttpRequestBuilder implements SimpleObject {
             request.setBody(Json.toBytes(body));
         }
         request.setHeaders(headers);
-        if (authHandler != null && !authHandler.followRedirects()) {
+        if (auth && authHandler != null && !authHandler.followRedirects()) {
             request.setFollowRedirects(false);
         }
         request.setHostFromUri(hostFromUri);
+        request.authHost = authHost;
         // Also set params on request so InMemoryHttpClient and others can access them
         if (params != null) {
             request.setParams(params);
             request.paramsInUrl();
         }
-        built = authHandler != null && authHandler.signsRequest() ? Built.of(request) : null;
+        built = auth && authHandler != null && authHandler.signsRequest() ? Built.of(request) : null;
+        url = base; // what a handler put in the query is this request's alone
         return request;
     }
 
@@ -250,6 +275,12 @@ public class HttpRequestBuilder implements SimpleObject {
         reset();
         request.applyParamsToUrl(); // a listener may have changed them since the build
         if (auth != null && was != null && was.signatureStale(request)) {
+            // a listener may have set a map that cannot be changed
+            Map<String, List<String>> headers = new LinkedHashMap<>();
+            if (request.getHeaders() != null) {
+                request.getHeaders().forEach((name, values) -> headers.put(name, values == null ? null : new ArrayList<>(values)));
+            }
+            request.setHeaders(headers);
             auth.resign(request);
         }
         HttpResponse response = client.invoke(request);
@@ -541,6 +572,11 @@ public class HttpRequestBuilder implements SimpleObject {
         return authSet;
     }
 
+    /** True when {@link #auth} was called with null: this request is sent with no auth. */
+    public boolean isAuthNone() {
+        return authSet && authHandler == null && authConfig == null;
+    }
+
     /** What a script's {@code auth({...})} gave, as {@code configure auth} keeps it, until a handler is set for it. */
     public Map<String, Object> getAuthConfig() {
         return authConfig;
@@ -550,6 +586,10 @@ public class HttpRequestBuilder implements SimpleObject {
     public HttpRequestBuilder hostFromUri(boolean hostFromUri) {
         this.hostFromUri = hostFromUri;
         return this;
+    }
+
+    boolean isHostFromUri() {
+        return hostFromUri;
     }
 
     public HttpRequestBuilder retryUntil(String condition) {
@@ -648,7 +688,7 @@ public class HttpRequestBuilder implements SimpleObject {
     // and consumes multiPart into body bytes otherwise. Callers must set method() before
     // calling build() on a form/multipart request, or the GET default below will silently
     // rewrite the request.
-    private void buildInternal() {
+    private void buildInternal(boolean auth) {
         if (url == null) {
             throw new RuntimeException("incomplete http request, 'url' not set");
         }
@@ -662,7 +702,7 @@ public class HttpRequestBuilder implements SimpleObject {
         }
         method = method.toUpperCase(Locale.ROOT);
         if ("GET".equals(method) && multiPart != null) {
-            Map<String, List<String>> parts = multiPart.getFormFields();
+            Map<String, List<String>> parts = multiPart.getFormFieldValues();
             if (parts != null) {
                 parts.forEach((k, v) -> param(k, v));
             }
@@ -716,6 +756,9 @@ public class HttpRequestBuilder implements SimpleObject {
                 contentType(contentType);
             }
         }
+        if (!auth) {
+            return;
+        }
         if (authHandler == null && authConfig != null) {
             authHandler = AuthHandlers.of(authConfig, url, null);
         }
@@ -751,8 +794,13 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public String toCurlCommand(String platform) {
-        buildInternal();
-        return buildCurlCommand(false, platform);
+        String base = url;
+        buildInternal(true);
+        try {
+            return buildCurlCommand(false, platform);
+        } finally {
+            url = base;
+        }
     }
 
     /**
@@ -764,7 +812,8 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public String toCurlCommandPreview(String platform) {
-        return buildCurlCommand(true, platform);
+        // a preview's placeholders go on a builder of its own: a request already built shares this one's headers
+        return detached().buildCurlCommand(true, platform);
     }
 
     private String buildCurlCommand(boolean preview, String platform) {

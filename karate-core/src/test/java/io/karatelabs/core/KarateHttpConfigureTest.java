@@ -25,17 +25,23 @@ package io.karatelabs.core;
 
 import io.karatelabs.common.Resource;
 import io.karatelabs.gherkin.Feature;
+import io.karatelabs.http.AuthHandler;
 import io.karatelabs.http.HttpRequest;
+import io.karatelabs.http.HttpRequestBuilder;
 import io.karatelabs.http.HttpResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.karatelabs.core.InMemoryHttpClient.json;
 import static io.karatelabs.core.TestUtils.*;
@@ -45,9 +51,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * A request sent through {@code karate.http()} gets what a {@code method} step adds from {@code configure}, under
  * what its script set, on a builder that is not the steps' own.
  */
-class KarateHttpConfigureTest {
+public class KarateHttpConfigureTest {
 
-    final List<HttpRequest> received = new ArrayList<>();
+    final List<HttpRequest> received = Collections.synchronizedList(new ArrayList<>());
 
     final InMemoryHttpClient client = new InMemoryHttpClient(req -> {
         received.add(req);
@@ -213,6 +219,105 @@ class KarateHttpConfigureTest {
         assertFailedWith(run(client, "* karate.http('http://test').auth('basic').get()"), "auth() needs a map");
         assertFailedWith(run(client, "* karate.http('http://test').auth().get()"), "auth() needs a map");
         assertEquals(0, received.size());
+    }
+
+    @Test
+    void authNullDropsAConfiguredAuthorizationHeader() {
+        assertPassed(run(client, """
+            * configure headers = { Authorization: 'Configured', 'X-One': '1' }
+            * karate.http('http://test/items').get()
+            * karate.http('http://test/items').auth(null).get()
+            * karate.http('http://test/items').auth(null).header('authorization', 'Mine').get()
+            * configure headers = function(){ return { AUTHORIZATION: 'Configured', 'X-One': '1' } }
+            * karate.http('http://test/items').auth(null).get()
+            """));
+        assertEquals("Configured", header(0, "Authorization"));
+        assertNull(header(1, "Authorization"));
+        assertEquals("1", header(1, "X-One"));
+        assertEquals("Mine", header(2, "Authorization"));
+        assertNull(header(3, "Authorization"));
+        assertEquals("1", header(3, "X-One"));
+    }
+
+    static final AtomicInteger APPLIED = new AtomicInteger();
+
+    public static AuthHandler countingAuth() {
+        return new AuthHandler() {
+            @Override
+            public void apply(HttpRequestBuilder builder) {
+                builder.header("Authorization", "Counted " + APPLIED.incrementAndGet());
+            }
+
+            @Override
+            public String getType() {
+                return "counting";
+            }
+        };
+    }
+
+    @Test
+    void authOfTheScriptIsAppliedOnceAfterAHeadersFunctionThatSeesNone() {
+        APPLIED.set(0);
+        assertPassed(run(client, """
+            * configure headers = function(request){ return { 'X-Seen': '' + request.header('Authorization') } }
+            * def counting = Java.type('io.karatelabs.core.KarateHttpConfigureTest').countingAuth()
+            * karate.http('http://test/items').auth(counting).get()
+            * karate.http('http://test/items').auth({ type: 'hawk', authId: 'id', authKey: 'key', algorithm: 'sha256' }).get()
+            """));
+        assertEquals(1, APPLIED.get());
+        assertEquals("Counted 1", header(0, "Authorization"));
+        assertEquals("null", header(0, "X-Seen"));
+        assertTrue(header(1, "Authorization").startsWith("Hawk id=\"id\""), header(1, "Authorization"));
+        assertEquals("null", header(1, "X-Seen"));
+    }
+
+    @Test
+    void protocolParamsAnAuthPutInTheQueryAreGoneFromABuilderSentAgain() {
+        assertPassed(run(client, """
+            * def http = karate.http('http://test/items?a=1')
+            * http.auth({ type: 'oauth1', consumerKey: 'k', consumerSecret: 's', addParamsTo: 'query' }).get()
+            * http.auth(null).get()
+            """));
+        assertTrue(sent(0).contains("oauth_signature="), sent(0));
+        assertEquals("GET http://test/items?a=1", sent(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void helperSharedThroughCallSingleSendsForTheScenarioThatCallsIt(int threads, @TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("util.js"), """
+            function fn() {
+              return { send: function(name){ karate.http('http://test/' + name + '/given').get(); return karate.http().path('current').get() } };
+            }
+            """);
+        Files.writeString(dir.resolve("karate-config.js"), """
+            function fn() {
+              return { send: karate.callSingle('util.js').send };
+            }
+            """);
+        List<String> paths = new ArrayList<>();
+        for (String name : List.of("a", "b", "c")) {
+            Path feature = dir.resolve(name + ".feature");
+            Files.writeString(feature, """
+                Feature: %s
+                Scenario: %s
+                * url 'http://test/%s'
+                * configure auth = { type: 'bearer', token: '%s' }
+                * configure headers = { 'X-Scenario': '%s' }
+                * send('%s')
+                """.formatted(name, name, name, name, name, name));
+            paths.add(feature.toString());
+        }
+        SuiteResult result = Runner.path(paths).workingDir(dir).configDir(dir.toString()).httpClientFactory(() -> client)
+                .outputConsoleSummary(false).outputHtmlReport(false).backupOutputDir(false).parallel(threads);
+        assertFalse(result.isFailed(), () -> String.join("\n", result.getErrors()));
+        assertEquals(List.of("/a/current", "/a/given", "/b/current", "/b/given", "/c/current", "/c/given"),
+                received.stream().map(HttpRequest::getPath).sorted().toList());
+        for (HttpRequest request : received) {
+            String name = request.getPath().substring(1, 2);
+            assertEquals("Bearer " + name, request.getHeader("Authorization"), request.getUrlAndPath());
+            assertEquals(name, request.getHeader("X-Scenario"), request.getUrlAndPath());
+        }
     }
 
     static final String TOKEN_IN_HEADERS = """

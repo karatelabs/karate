@@ -15,6 +15,27 @@ class HttpRequestBuilderCurlTest {
     static final Logger logger = LoggerFactory.getLogger(HttpRequestBuilderCurlTest.class);
 
     @Test
+    void testPreviewLeavesABuiltRequestAndTheBuilderAsTheyWere() {
+        Map<String, AuthHandler> handlers = new java.util.LinkedHashMap<>();
+        handlers.put("hawk", new HawkAuthHandler(Map.of("authId", "id", "authKey", "key", "algorithm", "sha256")));
+        handlers.put("oauth1", new OAuth1AuthHandler(Map.of("consumerKey", "k", "consumerSecret", "s", "addParamsTo", "query")));
+        handlers.put("jwt", new JwtAuthHandler(Map.of("algorithm", "HS256", "secret", "s", "payload", "{}", "addTokenTo", "query")));
+        handlers.put("aws", new AwsSigV4AuthHandler(Map.of("accessKey", "a", "secretKey", "s", "region", "r", "service", "s3")));
+        handlers.forEach((type, handler) -> {
+            HttpRequestBuilder http = new HttpRequestBuilder(null).url("https://api.example.com/users").param("token", "mine")
+                    .method("GET").auth(handler);
+            HttpRequest request = http.build();
+            String url = request.getUrlAndPath();
+            String headers = String.valueOf(request.getHeaders());
+            String params = String.valueOf(request.getParams());
+            assertTrue(http.toCurlCommandPreview().startsWith("curl -X GET"), type);
+            assertEquals(url, request.getUrlAndPath(), type);
+            assertEquals(headers, String.valueOf(request.getHeaders()), type);
+            assertEquals(params, String.valueOf(request.getParams()), type);
+        });
+    }
+
+    @Test
     void testSimpleGetRequest() {
         HttpRequestBuilder http = new HttpRequestBuilder(null);
         http.url("https://api.example.com/users");

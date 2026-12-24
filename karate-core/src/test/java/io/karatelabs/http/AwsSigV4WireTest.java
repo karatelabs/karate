@@ -900,6 +900,62 @@ class AwsSigV4WireTest {
                 """);
     }
 
+    static final String API_HOST = "abc123.execute-api.us-east-1.amazonaws.com";
+
+    @Test
+    void c09e_host_the_user_set_is_signed_and_sent() {
+        signedOnTheWire(5, """
+                * url 'BASE/items'
+                * header Host = 'API_HOST'
+                * method get
+                * method get
+                * configure headers = { host: 'API_HOST' }
+                * request { a: 1 }
+                * method post
+                * configure headers = function(request){ return { Host: 'API_HOST', 'X-Url': request.url } }
+                * method get
+                * configure headers = null
+                * def r = karate.http('BASE/items').header('Host', 'API_HOST').get()
+                """.replace("API_HOST", API_HOST));
+        assertEquals(List.of(API_HOST, base.substring(7), API_HOST, API_HOST, API_HOST),
+                List.of(wire(0, "host"), wire(1, "host"), wire(2, "host"), wire(3, "host"), wire(4, "host")));
+    }
+
+    @Test
+    void c09f_host_the_user_set_is_signed_and_sent_on_every_retry_attempt() {
+        failFirst = 2;
+        signedOnTheWire(3, RETRY.replace("* param", "* header Host = '" + API_HOST + "'\n* param"));
+        assertEquals(List.of(API_HOST, API_HOST, API_HOST), List.of(wire(0, "host"), wire(1, "host"), wire(2, "host")));
+    }
+
+    @Test
+    void c09g_host_follows_a_url_a_listener_changed_unless_the_user_set_it() {
+        String upper = base.replace("localhost", "LOCALHOST");
+        onEnter = r -> r.setUrl(upper + "/other?a=1");
+        signedOnTheWire(2, """
+                * url 'BASE/items'
+                * method get
+                * header Host = 'API_HOST'
+                * method get
+                """.replace("API_HOST", API_HOST));
+        assertEquals(List.of("/other?a=1", "/other?a=1"), List.of(received.get(0).target, received.get(1).target));
+        assertEquals(List.of(upper.substring(7), API_HOST), List.of(wire(0, "host"), wire(1, "host")));
+    }
+
+    @Test
+    void c09h_host_of_a_handler_set_before_a_headers_function_follows_the_url_unless_the_user_set_it() {
+        handler = new Counting();
+        run(null, null, """
+                * configure headers = function(request){ return { 'X-Url': request.url } }
+                * url 'BASE/items'
+                * method get
+                * header Host = 'API_HOST'
+                * method get
+                """.replace("API_HOST", API_HOST));
+        check(2, AS_SENT);
+        assertEquals(List.of(base.substring(7), API_HOST), List.of(wire(0, "host"), wire(1, "host")));
+    }
+
     @Test
     void c09c_underscore_host_through_proxy() {
         run("s3", null, """
@@ -1150,6 +1206,15 @@ class AwsSigV4WireTest {
     }
 
     @Test
+    void c13f4_listener_sets_headers_that_cannot_be_changed() {
+        listened("execute-api", r -> {
+            r.setHeaders(Map.copyOf(r.getHeaders()));
+            r.getParams().put("q", List.of("changed"));
+        });
+        assertEquals("/items?u=1&q=changed", received.get(0).target);
+    }
+
+    @Test
     void c13g_listener_changes_every_retry_attempt() {
         failFirst = 2;
         onEnter = r -> r.getParams().put("attempt", List.of("" + signedStates.size()));
@@ -1325,7 +1390,23 @@ class AwsSigV4WireTest {
     @Test
     void c14e_step_log_masks_session_token() {
         run("s3", "SESSIONTOKEN", "* url 'BASE/items'\n* method get\n");
+        check(1, AS_SENT);
+        assertEquals("SESSIONTOKEN", wire(0, "x-amz-security-token"));
+        assertTrue(log().contains("X-Amz-Security-Token"), log());
         assertFalse(log().contains("SESSIONTOKEN"), log());
+    }
+
+    @Test
+    void c14f_curl_preview_of_a_built_request_leaves_it_signed() throws Exception {
+        try (HttpClient client = new ApacheHttpClient()) {
+            HttpRequestBuilder b = new HttpRequestBuilder(client).url(base + "/items").method("post").param("q", "a b")
+                    .body("{\"a\":1}").auth(new AwsSigV4AuthHandler(config()));
+            HttpRequest request = b.build();
+            assertTrue(b.toCurlCommandPreview().contains("Signature=<your-aws-signature>"));
+            b.send(request);
+        }
+        String failure = verify(received.get(0), null, AS_SENT);
+        assertNull(failure, failure);
     }
 
     @Test
