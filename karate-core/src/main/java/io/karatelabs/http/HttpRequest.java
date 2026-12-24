@@ -187,7 +187,7 @@ public class HttpRequest implements SimpleObject {
     }
 
     public void setMethod(String method) {
-        this.method = method.toUpperCase();
+        this.method = method.toUpperCase(Locale.ROOT);
     }
 
     public Map<String, List<String>> getHeaders() {
@@ -905,7 +905,7 @@ public class HttpRequest implements SimpleObject {
             case "head":
             case "options":
             case "trace":
-                return method.toLowerCase().equals(key);
+                return method.toLowerCase(Locale.ROOT).equals(key);
             case "ajax":
                 return isAjax();
             default:

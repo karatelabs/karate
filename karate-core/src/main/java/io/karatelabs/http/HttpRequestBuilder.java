@@ -565,7 +565,7 @@ public class HttpRequestBuilder implements SimpleObject {
                 method = "GET";
             }
         }
-        method = method.toUpperCase();
+        method = method.toUpperCase(Locale.ROOT);
         if ("GET".equals(method) && multiPart != null) {
             Map<String, Object> parts = multiPart.getFormFields();
             if (parts != null) {

@@ -67,6 +67,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -2494,14 +2495,14 @@ public class StepExecutor {
 
     private void executeMethod(Step step) {
         String text = step.getText().trim();
-        String method = text.toUpperCase();
+        String method = text.toUpperCase(Locale.ROOT);
         if (!HTTP_METHODS.contains(method) && !isLiteralMethod(text)) {
             // e.g. `method httpMethod` where httpMethod is a variable holding 'get'
             Object result = runtime.eval(text, step);
             if (result == null) {
                 throw new RuntimeException("http method expression evaluated to null: " + text);
             }
-            method = result.toString().trim().toUpperCase();
+            method = result.toString().trim().toUpperCase(Locale.ROOT);
         }
         doMethod(method);
     }

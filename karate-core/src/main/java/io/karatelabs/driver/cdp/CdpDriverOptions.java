@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -131,7 +132,7 @@ public class CdpDriverOptions implements DriverOptions {
             if (strategy instanceof PageLoadStrategy) {
                 builder.pageLoadStrategy((PageLoadStrategy) strategy);
             } else if (strategy instanceof String) {
-                builder.pageLoadStrategy(PageLoadStrategy.valueOf(((String) strategy).toUpperCase()));
+                builder.pageLoadStrategy(PageLoadStrategy.valueOf(((String) strategy).toUpperCase(Locale.ROOT)));
             }
         }
         if (map.containsKey("addOptions")) {

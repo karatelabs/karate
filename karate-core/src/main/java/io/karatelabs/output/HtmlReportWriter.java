@@ -1091,7 +1091,7 @@ public final class HtmlReportWriter {
                 .replace("/", ".")
                 .replace("\\", ".")
                 .replaceAll("[^a-zA-Z0-9_.-]", "_")
-                .toLowerCase();
+                .toLowerCase(Locale.ROOT);
     }
 
     // ========== Timeline Generation ==========

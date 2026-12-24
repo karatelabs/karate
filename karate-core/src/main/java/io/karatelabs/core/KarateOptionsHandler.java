@@ -33,6 +33,7 @@ import picocli.CommandLine;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 
 /**
@@ -269,7 +270,7 @@ public final class KarateOptionsHandler {
         // --- Log levels ---
         if (parsed.getLogReport() != null) {
             try {
-                builder.setLogLevel(LogLevel.valueOf(parsed.getLogReport().toUpperCase()));
+                builder.setLogLevel(LogLevel.valueOf(parsed.getLogReport().toUpperCase(Locale.ROOT)));
                 summary.add("logReport=" + parsed.getLogReport());
             } catch (IllegalArgumentException ex) {
                 logger.warn("invalid karate.options log-report ignored: {}", parsed.getLogReport());
