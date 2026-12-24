@@ -111,8 +111,8 @@ public class AwsSigV4AuthHandler implements AuthHandler {
         // a Host the user set is signed and sent as set; with none, or this handler's own from an earlier build, the URL's
         String host = builder.getHeader("Host");
         if (host == null || host.equals(builder.authHost) || builder.isHostFromUri()) {
-            builder.authHost = url.hostAndPort();
-            builder.header("Host", builder.authHost);
+            builder.header("Host", url.hostAndPort());
+            builder.authHost = url.hostAndPort(); // after the write, which takes a Host to be the caller's
         }
         Map<String, List<String>> headers = new LinkedHashMap<>();
         for (String name : builder.getHeaders().keySet()) {
@@ -145,8 +145,8 @@ public class AwsSigV4AuthHandler implements AuthHandler {
         SentUrl url = SentUrl.of(request.getUrlAndPath());
         String host = request.getHeader("Host");
         if (host == null || host.equals(request.authHost) || request.isHostFromUri()) {
+            replace(request, "Host", url.hostAndPort());
             request.authHost = url.hostAndPort();
-            replace(request, "Host", request.authHost);
         }
         Map<String, List<String>> headers = new LinkedHashMap<>();
         request.getHeaders().forEach((name, values) -> {

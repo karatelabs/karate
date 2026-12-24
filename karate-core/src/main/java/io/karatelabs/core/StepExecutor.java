@@ -2670,15 +2670,9 @@ public class StepExecutor {
     @SuppressWarnings("unchecked")
     private void addConfigured(HttpRequestBuilder http, KarateConfig config, boolean soap12, boolean scripted) {
         Set<String> scriptHeaders = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        boolean scriptAuth = false;
         if (scripted) {
             // read before a build below adds a Content-Type or Cookie of its own
             scriptHeaders.addAll(http.getHeaders().keySet());
-            scriptAuth = http.isAuthSet() || scriptHeaders.contains("Authorization");
-            if (http.isAuthNone()) {
-                // no auth is no configured Authorization header either
-                scriptHeaders.add("Authorization");
-            }
         }
 
         // Apply cookies from the cookie jar (V1 compatibility: auto-send responseCookies)
@@ -2714,6 +2708,12 @@ public class StepExecutor {
             }
         } else if (configHeaders instanceof Map<?, ?> headersMap) {
             headers = (Map<String, Object>) resolveLive(headersMap);
+        }
+        // read after the configured functions: one of them may set the auth of the builder it is sending for
+        boolean scriptAuth = scripted && (http.isAuthSet() || scriptHeaders.contains("Authorization"));
+        if (scripted && http.isAuthNone()) {
+            // no auth is no configured Authorization header either
+            scriptHeaders.add("Authorization");
         }
         if (headers != null) {
             if (!scriptHeaders.isEmpty()) {

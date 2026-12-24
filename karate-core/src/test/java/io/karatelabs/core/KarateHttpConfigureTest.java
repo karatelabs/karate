@@ -239,6 +239,32 @@ public class KarateHttpConfigureTest {
         assertEquals("1", header(3, "X-One"));
     }
 
+    @Test
+    void authSetByAConfiguredFunctionOnTheBuilderItIsSendingForIsTheScriptsAuth() {
+        assertPassed(run(client, """
+            * configure auth = { type: 'basic', username: 'user', password: 'pass' }
+            * def h1 = karate.http('http://test/items')
+            * configure headers = function(){ h1.auth(null); return { Authorization: 'Configured', 'X-One': '1' } }
+            * h1.get()
+            * def h2 = karate.http('http://test/items')
+            * configure headers = function(){ h2.auth({ type: 'bearer', token: 'mine' }); return { 'X-One': '2' } }
+            * h2.get()
+            * def h3 = karate.http('http://test/items')
+            * configure headers = null
+            * configure cookies = function(){ h3.auth(null); return { c: '1' } }
+            * h3.get()
+            * configure cookies = null
+            * karate.http('http://test/items').get()
+            """));
+        assertNull(header(0, "Authorization"));
+        assertEquals("1", header(0, "X-One"));
+        assertEquals("Bearer mine", header(1, "Authorization"));
+        assertEquals("2", header(1, "X-One"));
+        assertNull(header(2, "Authorization"));
+        assertEquals("c=1", header(2, "Cookie"));
+        assertEquals(BASIC, header(3, "Authorization"));
+    }
+
     static final AtomicInteger APPLIED = new AtomicInteger();
 
     public static AuthHandler countingAuth() {

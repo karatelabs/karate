@@ -34,6 +34,7 @@ import io.karatelabs.core.StepRunEvent;
 import io.karatelabs.core.Suite;
 import io.karatelabs.core.SuiteResult;
 import io.karatelabs.gherkin.Feature;
+import io.karatelabs.js.JavaInvokable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -298,6 +299,8 @@ class AwsSigV4WireTest {
     HttpClientFactory factory;
     Consumer<HttpRequest> onEnter = r -> {
     };
+    Consumer<ScenarioRuntime> onStep = rt -> {
+    };
     AwsSigV4AuthHandler handler; // signs every request in place of a configured auth
     SuiteResult result;
 
@@ -365,8 +368,11 @@ class AwsSigV4WireTest {
                         signedStates.add(snapshot(e.request()));
                         onEnter.accept(e.request());
                     }
-                    if (handler != null && event instanceof StepRunEvent e && e.type() == RunEventType.STEP_ENTER) {
-                        e.scenarioRuntime().getHttp().auth(handler);
+                    if (event instanceof StepRunEvent e && e.type() == RunEventType.STEP_ENTER) {
+                        if (handler != null) {
+                            e.scenarioRuntime().getHttp().auth(handler);
+                        }
+                        onStep.accept(e.scenarioRuntime());
                     }
                     return true;
                 });
@@ -944,16 +950,65 @@ class AwsSigV4WireTest {
 
     @Test
     void c09h_host_of_a_handler_set_before_a_headers_function_follows_the_url_unless_the_user_set_it() {
+        String upper = base.replace("localhost", "LOCALHOST");
         handler = new Counting();
+        // the function is handed a request the handler has signed for the first URL, and moves the builder to the second
+        onStep = rt -> rt.setVariable("moveTo", (JavaInvokable) args -> rt.getHttp().url(args[0] + ""));
         run(null, null, """
-                * configure headers = function(request){ return { 'X-Url': request.url } }
+                * configure headers = function(request){ moveTo('UPPER/moved'); return { 'X-Url': request.url } }
                 * url 'BASE/items'
                 * method get
+                * url 'BASE/items'
+                * header Host = 'API_HOST'
+                * method get
+                """.replace("API_HOST", API_HOST).replace("UPPER", upper));
+        check(2, AS_SENT);
+        assertEquals(List.of("/moved", "/moved"), List.of(received.get(0).target, received.get(1).target));
+        assertEquals(List.of(base + "/items", base + "/items"), List.of(wire(0, "x-url"), wire(1, "x-url")));
+        assertEquals(List.of(upper.substring(7), API_HOST), List.of(wire(0, "host"), wire(1, "host")));
+    }
+
+    @Test
+    void c09i_host_a_listener_set_is_the_users_even_when_it_is_what_the_handler_derived() {
+        String upper = base.replace("localhost", "LOCALHOST");
+        onEnter = r -> {
+            r.putHeader("Host", base.substring(7));
+            r.setUrl(upper + "/other?a=1");
+        };
+        signedOnTheWire(1, """
+                * url 'BASE/items'
+                * method get
+                """);
+        assertEquals("/other?a=1", received.get(0).target);
+        assertEquals(base.substring(7), wire(0, "host"));
+    }
+
+    @Test
+    void c09j_host_set_on_a_builder_after_a_build_is_the_users_even_when_it_is_what_the_handler_derived() {
+        String upper = base.replace("localhost", "LOCALHOST");
+        HttpRequestBuilder b = new HttpRequestBuilder(null).url(base + "/items").method("get").auth(new AwsSigV4AuthHandler(config()));
+        assertEquals(base.substring(7), b.build().getHeader("Host"));
+        assertEquals(upper.substring(7), b.url(upper + "/items").build().getHeader("Host"));
+
+        b.header("host", upper.substring(7)); // the value the handler wrote, now the caller's
+        HttpRequest kept = b.url(base + "/items").build();
+        assertEquals(upper.substring(7), kept.getHeader("Host"));
+        assertTrue(kept.getHeader("Authorization").contains("SignedHeaders=host;"));
+
+        b.removeHeader("HOST");
+        assertEquals(base.substring(7), b.build().getHeader("Host"));
+        assertEquals(upper.substring(7), b.url(upper + "/items").build().getHeader("Host"));
+    }
+
+    @Test
+    void c09k_host_follows_the_url_once_a_listener_says_the_url_decides_and_is_signed_as_sent() {
+        onEnter = r -> r.setHostFromUri(true);
+        signedOnTheWire(1, """
+                * url 'BASE/items'
                 * header Host = 'API_HOST'
                 * method get
                 """.replace("API_HOST", API_HOST));
-        check(2, AS_SENT);
-        assertEquals(List.of(base.substring(7), API_HOST), List.of(wire(0, "host"), wire(1, "host")));
+        assertEquals(base.substring(7), wire(0, "host"));
     }
 
     @Test
@@ -1321,7 +1376,7 @@ class AwsSigV4WireTest {
         curl(b -> b.body(body));
     }
 
-    void curl(Consumer<HttpRequestBuilder> with) throws Exception {
+    String curl(Consumer<HttpRequestBuilder> with) throws Exception {
         HttpRequestBuilder b = new HttpRequestBuilder(null).url(base + "/items").method("post").param("q", "a b")
                 .auth(new AwsSigV4AuthHandler(config()));
         with.accept(b);
@@ -1332,6 +1387,7 @@ class AwsSigV4WireTest {
         assertEquals(0, p.waitFor());
         String failure = verify(received.get(0), null, AS_SENT);
         assertNull(failure, () -> failure + "\nbody " + new String(received.get(0).body));
+        return curl;
     }
 
     @Test
@@ -1357,9 +1413,32 @@ class AwsSigV4WireTest {
 
     @Test
     void c14b_curl_export_runs_params_and_no_body() throws Exception {
-        curl(b -> {
+        String curl = curl(b -> {
         });
         assertEquals(0, received.get(0).body.length);
+        assertFalse(curl.contains("'Host:"), curl);
+        assertEquals(base.substring(7), wire(0, "host"));
+    }
+
+    @Test
+    void c14b_curl_export_runs_with_a_host_the_user_set() throws Exception {
+        String curl = curl(b -> b.header("host", API_HOST).body(new java.util.LinkedHashMap<>(Map.of("a", 1))));
+        assertTrue(curl.contains("-H 'host: " + API_HOST + "'"), curl);
+        assertEquals(API_HOST, wire(0, "host"));
+        assertTrue(signedHeaders(0).contains("host"));
+    }
+
+    @Test
+    void c14b_curl_export_leaves_out_a_host_the_handler_derived_or_one_no_signature_covers() {
+        HttpRequestBuilder b = new HttpRequestBuilder(null).url(base + "/items").method("get").auth(new AwsSigV4AuthHandler(config()));
+        b.toCurlCommand();
+        assertFalse(b.toCurlCommand().contains("'Host:")); // the first export left the derived Host on the builder
+        b.header("Host", API_HOST);
+        assertFalse(b.toCurlCommandPreview().contains(API_HOST));
+        assertFalse(b.copy().hostFromUri(true).toCurlCommand().contains(API_HOST));
+        assertFalse(new HttpRequestBuilder(null).url(base + "/items").method("get").header("Host", API_HOST)
+                .auth(new BasicAuthHandler("u", "p")).toCurlCommand().contains(API_HOST));
+        assertTrue(b.toCurlCommand().contains("-H 'Host: " + API_HOST + "'"));
     }
 
     @Test

@@ -231,6 +231,9 @@ public class HttpRequest implements SimpleObject {
     }
 
     public void putHeader(String name, List<String> values) {
+        if (HttpRequestBuilder.HOST.equalsIgnoreCase(name)) {
+            authHost = null;
+        }
         if (headers == null) {
             headers = new HashMap<>();
         }
@@ -363,6 +366,9 @@ public class HttpRequest implements SimpleObject {
     }
 
     public void removeHeader(String name) {
+        if (HttpRequestBuilder.HOST.equalsIgnoreCase(name)) {
+            authHost = null;
+        }
         if (headers == null) {
             return;
         }

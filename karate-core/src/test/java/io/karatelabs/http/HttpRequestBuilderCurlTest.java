@@ -15,6 +15,27 @@ class HttpRequestBuilderCurlTest {
     static final Logger logger = LoggerFactory.getLogger(HttpRequestBuilderCurlTest.class);
 
     @Test
+    void testUrlAHandlerChangedIsTheBuildersAgainWhenTheHandlerThenFails() {
+        AuthHandler failing = new AuthHandler() {
+            @Override
+            public void apply(HttpRequestBuilder builder) {
+                builder.url(builder.getUrl() + "?signature=1");
+                throw new IllegalStateException("no key");
+            }
+
+            @Override
+            public String getType() {
+                return "failing";
+            }
+        };
+        HttpRequestBuilder http = new HttpRequestBuilder(null).url("https://api.example.com/users").method("GET").auth(failing);
+        assertThrows(IllegalStateException.class, http::build);
+        assertEquals("https://api.example.com/users", http.getUrl());
+        assertThrows(IllegalStateException.class, http::toCurlCommand);
+        assertEquals("https://api.example.com/users", http.getUrl());
+    }
+
+    @Test
     void testPreviewLeavesABuiltRequestAndTheBuilderAsTheyWere() {
         Map<String, AuthHandler> handlers = new java.util.LinkedHashMap<>();
         handlers.put("hawk", new HawkAuthHandler(Map.of("authId", "id", "authKey", "key", "algorithm", "sha256")));

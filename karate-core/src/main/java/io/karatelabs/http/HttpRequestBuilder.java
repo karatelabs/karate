@@ -61,7 +61,8 @@ public class HttpRequestBuilder implements SimpleObject {
     private Built built; // what the last build signed, kept for a handler that signs over the request
     private String retryUntil;
     private boolean hostFromUri;
-    String authHost; // the Host a signing handler wrote from the URL: one that differs is the user's
+    static final String HOST = "Host";
+    String authHost; // the Host a signing handler wrote from the URL, until a caller writes or removes the header
 
     private final HttpClient client;
 
@@ -189,34 +190,37 @@ public class HttpRequestBuilder implements SimpleObject {
 
     private HttpRequest build(boolean auth) {
         String base = url;
-        buildInternal(auth);
-        HttpRequest request = new HttpRequest();
-        request.setMethod(method);
-        request.setUrl(getUri());
-        if (multiPart != null) {
-            request.setBodyDisplay(multiPart.getBodyForDisplay());
+        try {
+            buildInternal(auth);
+            HttpRequest request = new HttpRequest();
+            request.setMethod(method);
+            request.setUrl(getUri());
+            if (multiPart != null) {
+                request.setBodyDisplay(multiPart.getBodyForDisplay());
+            }
+            if (body != null) {
+                request.setBody(Json.toBytes(body));
+            }
+            request.setHeaders(headers);
+            if (auth && authHandler != null && !authHandler.followRedirects()) {
+                request.setFollowRedirects(false);
+            }
+            request.setHostFromUri(hostFromUri);
+            request.authHost = authHost;
+            // Also set params on request so InMemoryHttpClient and others can access them
+            if (params != null) {
+                request.setParams(params);
+                request.paramsInUrl();
+            }
+            built = auth && authHandler != null && authHandler.signsRequest() ? Built.of(request) : null;
+            return request;
+        } finally {
+            url = base; // what a handler put in the query is this request's alone, and gone when the handler fails
         }
-        if (body != null) {
-            request.setBody(Json.toBytes(body));
-        }
-        request.setHeaders(headers);
-        if (auth && authHandler != null && !authHandler.followRedirects()) {
-            request.setFollowRedirects(false);
-        }
-        request.setHostFromUri(hostFromUri);
-        request.authHost = authHost;
-        // Also set params on request so InMemoryHttpClient and others can access them
-        if (params != null) {
-            request.setParams(params);
-            request.paramsInUrl();
-        }
-        built = auth && authHandler != null && authHandler.signsRequest() ? Built.of(request) : null;
-        url = base; // what a handler put in the query is this request's alone
-        return request;
     }
 
-    /** A built request's method, URL, headers and body: copies, as a listener can change each of them in place. */
-    private record Built(String method, String url, Map<String, List<String>> headers, byte[] body) {
+    /** A built request's method, URL, headers, body and whose Host is sent: copies, as a listener can change each of them in place. */
+    private record Built(String method, String url, Map<String, List<String>> headers, byte[] body, boolean hostFromUri) {
 
         static Built of(HttpRequest request) {
             Map<String, List<String>> headers = new HashMap<>();
@@ -224,14 +228,15 @@ public class HttpRequestBuilder implements SimpleObject {
                 request.getHeaders().forEach((name, values) -> headers.put(name, values == null ? null : new ArrayList<>(values)));
             }
             byte[] body = request.getBody();
-            return new Built(request.getMethod(), request.getUrlAndPath(), headers, body == null ? null : body.clone());
+            return new Built(request.getMethod(), request.getUrlAndPath(), headers, body == null ? null : body.clone(),
+                    request.isHostFromUri());
         }
 
         /** True when {@code request} is no longer this one, unless its Authorization is what changed: that is sent as set. */
         boolean signatureStale(HttpRequest request) {
             Map<String, List<String>> now = request.getHeaders() == null ? Map.of() : request.getHeaders();
             boolean same = method.equals(request.getMethod()) && url.equals(request.getUrlAndPath())
-                    && headers.equals(now) && Arrays.equals(body, request.getBody());
+                    && headers.equals(now) && Arrays.equals(body, request.getBody()) && hostFromUri == request.isHostFromUri();
             return !same && authorization(headers).equals(authorization(now));
         }
 
@@ -436,6 +441,9 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public HttpRequestBuilder removeHeader(String name) {
+        if (HOST.equalsIgnoreCase(name)) {
+            authHost = null;
+        }
         if (headers != null) {
             StringUtils.removeIgnoreKeyCase(headers, name);
         }
@@ -447,6 +455,9 @@ public class HttpRequestBuilder implements SimpleObject {
     }
 
     public HttpRequestBuilder header(String name, List<String> values) {
+        if (HOST.equalsIgnoreCase(name)) {
+            authHost = null; // set by a caller: a handler marks its own after writing it
+        }
         if (headers == null) {
             headers = new LinkedHashMap<>();
         }
@@ -795,8 +806,8 @@ public class HttpRequestBuilder implements SimpleObject {
 
     public String toCurlCommand(String platform) {
         String base = url;
-        buildInternal(true);
         try {
+            buildInternal(true);
             return buildCurlCommand(false, platform);
         } finally {
             url = base;
@@ -869,12 +880,17 @@ public class HttpRequestBuilder implements SimpleObject {
             authArgument = null;
         }
 
+        // a Host the user set is in the AWS signature, so curl has to send it; any other Host is the URL's, which curl sends itself
+        final boolean signedHost = !preview && authHandler instanceof AwsSigV4AuthHandler && !hostFromUri
+                && !Objects.equals(getHeader(HOST), authHost);
+
         // Add headers
         if (headers != null && !headers.isEmpty()) {
             headers.forEach((name, values) -> {
                 // Skip Authorization header if auth handler provided a curl argument
                 boolean skipAuth = authArgument != null && "authorization".equals(name.toLowerCase(Locale.ROOT));
-                if (!skipAuth && !CURL_IGNORED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                boolean ignored = CURL_IGNORED_HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !(signedHost && HOST.equalsIgnoreCase(name));
+                if (!skipAuth && !ignored) {
                     if (values != null && !values.isEmpty()) {
                         values.forEach(value -> {
                             if (value != null) {
