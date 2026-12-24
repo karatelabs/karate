@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.karatelabs.core.InMemoryHttpClient.json;
+import static io.karatelabs.core.InMemoryHttpClient.status;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -590,6 +591,52 @@ class RunListenerTest {
 
         assertEquals(1, stepTexts.size());
         assertEquals("get", stepTexts.get(0)); // "method get" step
+    }
+
+    @Test
+    void testHttpEnterRequestIsTheOneSent() {
+        List<HttpRequest> sent = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            sent.add(req);
+            return sent.size() == 2 ? status(503) : json("{ \"ok\": true }");
+        });
+        List<HttpRequest> entered = new ArrayList<>();
+
+        String featureText = """
+            Feature: HTTP_ENTER request
+              Scenario: a plain call, then one that is retried once
+                * url 'http://test'
+                * method get
+                * status 200
+                * configure retry = { count: 3, interval: 0 }
+                * retry until responseStatus == 200
+                * method get
+            """;
+        Feature feature = Feature.read(Resource.text(featureText));
+
+        SuiteResult result = Runner.builder()
+            .features(feature)
+            .outputHtmlReport(false)
+            .outputConsoleSummary(false)
+            .backupOutputDir(false)
+            .httpClientFactory(() -> client)
+            .listener(event -> {
+                if (event instanceof HttpRunEvent e && e.type() == RunEventType.HTTP_ENTER) {
+                    entered.add(e.request());
+                    e.request().putHeader("X-Call", "" + entered.size());
+                }
+                return true;
+            })
+            .buildSuite()
+            .run();
+
+        assertFalse(result.isFailed());
+        assertEquals(3, sent.size());
+        assertEquals(3, entered.size());
+        for (int i = 0; i < 3; i++) {
+            assertSame(entered.get(i), sent.get(i));
+            assertEquals("" + (i + 1), sent.get(i).getHeader("X-Call"));
+        }
     }
 
     @Test

@@ -1595,7 +1595,7 @@ Gatling executes scenario
                 └─> ScenarioRuntime.call()
                     └─> StepExecutor.executeMethod()
                         └─> perfHook.getPerfEventName(request)
-                        └─> http().invoke(method)
+                        └─> http().send(request)
                         └─> runtime.capturePerfEvent(event)
                     └─> [more steps...]
                     └─> logLastPerfEvent(failureMessage)  // in finally block

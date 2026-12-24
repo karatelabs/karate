@@ -2579,11 +2579,12 @@ public class StepExecutor {
 
         // Get perf event name before request (if in perf mode)
         String perfEventName = null;
+        HttpRequest request = null;
         if (runtime.isPerfMode()) {
-            HttpRequest builtRequest = http().build();
+            request = http().build();
             PerfHook perfHook = runtime.getPerfHook();
             if (perfHook != null) {
-                perfEventName = perfHook.getPerfEventName(builtRequest, runtime);
+                perfEventName = perfHook.getPerfEventName(request, runtime);
             }
         }
 
@@ -2594,8 +2595,10 @@ public class StepExecutor {
             // Retry logic handles its own HTTP events per attempt
             response = executeMethodWithRetry(method, retryUntil, config);
         } else {
-            // Build request for HTTP_ENTER event
-            HttpRequest request = http().build();
+            // One build serves the perf event name, the HTTP_ENTER event and the call
+            if (request == null) {
+                request = http().build();
+            }
 
             // Fire HTTP_ENTER event - listener can return false to skip
             Suite suite = getSuite();
@@ -2605,7 +2608,7 @@ public class StepExecutor {
             }
 
             if (shouldProceed) {
-                response = http().invoke(method);
+                response = http().send(request);
                 // client-independent guarantee: a custom HttpClient (a pooled perf client, a
                 // test double) is not obliged to stamp this, so the feature lane stamps it
                 // BEFORE HTTP_EXIT fires — listeners capturing evidence and the response
@@ -2714,7 +2717,7 @@ public class StepExecutor {
             // Make a copy of the request builder to preserve state for retry
             HttpRequestBuilder httpCopy = http().copy();
 
-            // Build request for HTTP_ENTER event (method already set in doMethod)
+            // One build per attempt serves the HTTP_ENTER event and the call (method already set in doMethod)
             HttpRequest request = http().build();
 
             // Fire HTTP_ENTER event - listener can return false to skip
@@ -2725,7 +2728,7 @@ public class StepExecutor {
 
             HttpResponse response;
             if (shouldProceed) {
-                response = http().invoke(method);
+                response = http().send(request);
                 // same client-independent stamp as the non-retry lane, per attempt
                 response.setStrictParsing(config.isStrictResponseParsing());
                 response.setXmlNamespaceAware(config.isXmlNamespaceAware());
@@ -2762,7 +2765,7 @@ public class StepExecutor {
                 logger.debug("retry condition not satisfied: {}", retryUntil);
             }
 
-            // Restore request state for next retry (http().invoke() resets it)
+            // Restore request state for next retry (http().send() resets it)
             http().restoreFrom(httpCopy);
 
             retryCount++;
