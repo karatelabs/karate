@@ -2420,7 +2420,7 @@ public class StepExecutor {
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
         Object value = runtime.evalAuthored(wrapJsonLikeExpression(text.substring(eqIndex + 1).trim()));
-        http().formField(name, value.toString());
+        formField(name, value);
     }
 
     @SuppressWarnings("unchecked")
@@ -2428,8 +2428,23 @@ public class StepExecutor {
         Object value = evalKarateExpression(step.getText());
         if (value instanceof Map<?, ?> map) {
             for (Map.Entry<?, ?> entry : map.entrySet()) {
-                http().formField(entry.getKey().toString(), entry.getValue().toString());
+                formField(entry.getKey().toString(), entry.getValue());
             }
+        }
+    }
+
+    private void formField(String name, Object value) {
+        if (value == null) {
+            return;
+        }
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    http().formField(name, item.toString());
+                }
+            }
+        } else {
+            http().formField(name, value.toString());
         }
     }
 

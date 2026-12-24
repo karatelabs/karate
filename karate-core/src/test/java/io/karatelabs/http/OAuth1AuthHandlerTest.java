@@ -493,4 +493,12 @@ class OAuth1AuthHandlerTest {
         assertTrue(response.getRequest().getUrlAndPath().contains("filter=changed"));
     }
 
+    @Test
+    void aUrlJavaUriRejectsIsSignedAsItIsSent() {
+        String baseString = sign(config("consumerKey", "k", "consumerSecret", "s", "timestamp", "1", "nonce", "n"),
+                "GET", "http://my_host.test:8000/a|b?q={x} y", List.of()).baseString();
+        assertTrue(baseString.startsWith("GET&http%3A%2F%2Fmy_host.test%3A8000%2Fa%7Cb&"), baseString);
+        assertTrue(baseString.endsWith("%26q%3D%257Bx%257D%2520y"), baseString);
+    }
+
 }

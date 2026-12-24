@@ -693,21 +693,9 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         try {
             // an HttpUriRequestBase, not ClassicRequestBuilder's BasicClassicHttpRequest: only it can be aborted in flight
             String urlAndPath = request.getUrlAndPath();
-            URI uri;
-            String rawTarget = null;
-            try {
-                uri = URI.create(urlAndPath);
-            } catch (IllegalArgumentException e) {
-                // sent as given: the URI, escaped, only routes the request
-                int start = HttpUtils.pathStart(urlAndPath);
-                int hash = urlAndPath.indexOf('#', start);
-                rawTarget = urlAndPath.substring(start, hash == -1 ? urlAndPath.length() : hash);
-                if (rawTarget.isEmpty() || rawTarget.charAt(0) != '/') {
-                    rawTarget = "/" + rawTarget;
-                }
-                uri = URI.create(urlAndPath.substring(0, start) + HttpUtils.escapeForUri(rawTarget, false));
-                rawTarget = HttpUtils.escapeForUri(rawTarget, true);
-            }
+            SentUrl sent = SentUrl.of(urlAndPath);
+            URI uri = sent.uri();
+            String rawTarget = sent.target();
             HttpUriRequestBase requestBuilder = new HttpUriRequestBase(request.getMethod(), uri);
             if (rawTarget != null) {
                 requestBuilder.setPath(rawTarget);

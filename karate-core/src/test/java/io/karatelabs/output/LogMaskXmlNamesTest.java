@@ -210,7 +210,7 @@ class LogMaskXmlNamesTest {
         assertNotNull(mask);
         assertTrue(mask.hasXmlNames());
         assertEquals("0 headers, 0 jsonPaths, 2 xmlNames, 0 patterns", mask.describe());
-        assertEquals("4 headers, 0 jsonPaths, 0 patterns", LogMask.DEFAULT.describe());
+        assertEquals("5 headers, 0 jsonPaths, 0 patterns", LogMask.DEFAULT.describe());
         assertEquals("", mask.maskBody(new byte[0], true));
     }
 

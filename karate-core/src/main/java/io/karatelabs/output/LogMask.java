@@ -84,7 +84,7 @@ public class LogMask {
     private static final String DEFAULT_REPLACEMENT = "***";
 
     public static final List<String> DEFAULT_HEADERS = List.of(
-            "Authorization", "Cookie", "Set-Cookie", "Proxy-Authorization");
+            "Authorization", "Cookie", "Set-Cookie", "Proxy-Authorization", "X-Amz-Security-Token");
 
     /** The mask in effect when {@code logging.mask} is unset. */
     public static final LogMask DEFAULT = new LogMask(withDefaults(Set.of()),

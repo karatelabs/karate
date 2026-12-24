@@ -23,6 +23,7 @@
  */
 package io.karatelabs.http;
 
+import io.karatelabs.common.FileUtils;
 import io.karatelabs.common.Json;
 import io.karatelabs.common.ResourceType;
 import io.karatelabs.common.StringUtils;
@@ -621,9 +622,9 @@ public class HttpRequestBuilder implements SimpleObject {
         }
         method = method.toUpperCase(Locale.ROOT);
         if ("GET".equals(method) && multiPart != null) {
-            Map<String, Object> parts = multiPart.getFormFields();
+            Map<String, List<String>> parts = multiPart.getFormFields();
             if (parts != null) {
-                parts.forEach((k, v) -> param(k, (String) v));
+                parts.forEach((k, v) -> param(k, v));
             }
             multiPart = null;
         }
@@ -804,35 +805,34 @@ public class HttpRequestBuilder implements SimpleObject {
             }
         }
 
+        // the signature covers the exact body bytes, so a form is written as built and not as fields curl encodes itself
+        final boolean signed = !preview && authHandler != null && authHandler.signsRequest();
+        final boolean signedForm = signed && body != null && (multiPart == null || !multiPart.isMultipart())
+                && getContentType() != null
+                && getContentType().toLowerCase(Locale.ROOT).startsWith("application/x-www-form-urlencoded");
+
         // Add body/data based on content type
-        if (multiPart != null) {
+        if (multiPart != null && !signedForm) {
             // Multipart form data - delegate to MultiPartBuilder
             String multiPartCommand = multiPart.toCurlCommand(effectivePlatform);
             if (!multiPartCommand.isEmpty()) {
                 sb.append(lineContinuation).append("  ").append(multiPartCommand);
             }
         } else if (body != null) {
-            // Handle body based on content type
-            String contentType = getContentType();
             sb.append(lineContinuation).append("  ");
 
             // Check if body is binary data (byte array)
-            if (body instanceof byte[]) {
+            if (body instanceof byte[] && !signedForm) {
                 // For binary data, we can't easily represent it in curl without a file
                 // Best we can do is indicate it's binary
                 sb.append("-d ").append(StringUtils.shellEscapeForPlatform("[binary data]", effectivePlatform));
             } else {
-                // For JSON or text, serialize and escape properly
-                String bodyStr;
-                if (body instanceof String) {
-                    bodyStr = (String) body;
-                } else {
-                    bodyStr = Json.stringifyStrict(body);
-                }
+                // the bytes build() sends
+                String bodyStr = FileUtils.toString(Json.toBytes(body));
                 // -d reads a file for a leading @
                 sb.append(bodyStr.startsWith("@") ? "--data-raw " : "-d ").append(StringUtils.shellEscapeForPlatform(bodyStr, effectivePlatform));
             }
-        } else if (params != null && !params.isEmpty() && !"GET".equals(curlMethod)) {
+        } else if (params != null && !params.isEmpty() && !"GET".equals(curlMethod) && !signed) {
             // For non-GET requests with parameters but no body, treat as form data
             String contentType = getContentType();
             boolean isUrlEncoded = contentType != null &&

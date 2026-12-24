@@ -25,7 +25,6 @@ package io.karatelabs.http;
 
 import io.karatelabs.common.Json;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -130,17 +129,17 @@ public class HawkAuthHandler implements AuthHandler {
         if (nonce.isEmpty()) {
             nonce = nonce();
         }
-        URI parsed = URI.create(uri);
-        String resource = (parsed.getRawPath() == null || parsed.getRawPath().isEmpty() ? "/" : parsed.getRawPath())
-                + (parsed.getRawQuery() == null ? "" : "?" + parsed.getRawQuery());
-        int port = parsed.getPort() != -1 ? parsed.getPort() : "http".equalsIgnoreCase(parsed.getScheme()) ? 80 : 443;
+        SentUrl sent = SentUrl.of(uri);
+        String resource = (sent.path() == null || sent.path().isEmpty() ? "/" : sent.path())
+                + (sent.query() == null ? "" : "?" + sent.query());
+        int port = sent.port() != -1 ? sent.port() : "http".equalsIgnoreCase(sent.uri().getScheme()) ? 80 : 443;
         String ext = text("extraData");
         String app = text("app");
         String dlg = text("delegation");
         // hawk.1.header normalization; ext's escapes replace only the first of each, as postman-request's String.replace
         StringBuilder normalized = new StringBuilder("hawk.1.header\n").append(timestamp).append('\n').append(nonce)
                 .append('\n').append(method.toUpperCase(Locale.ROOT)).append('\n').append(resource).append('\n')
-                .append(parsed.getHost().toLowerCase(Locale.ROOT)).append('\n').append(port).append('\n')
+                .append(sent.host().toLowerCase(Locale.ROOT)).append('\n').append(port).append('\n')
                 .append(hash == null ? "" : hash).append('\n');
         if (!ext.isEmpty()) {
             normalized.append(NEWLINE.matcher(BACKSLASH.matcher(ext).replaceFirst("\\\\\\\\")).replaceFirst("\\\\n"));

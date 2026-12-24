@@ -27,6 +27,7 @@ import io.karatelabs.js.SimpleObject;
 
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -170,7 +171,7 @@ public class CsrfProtection {
      * @return true if CSRF validation is required
      */
     public static boolean requiresValidation(String method) {
-        return method != null && PROTECTED_METHODS.contains(method.toUpperCase());
+        return method != null && PROTECTED_METHODS.contains(method.toUpperCase(Locale.ROOT));
     }
 
     /**

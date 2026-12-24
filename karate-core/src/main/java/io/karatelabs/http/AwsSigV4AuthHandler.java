@@ -27,7 +27,6 @@ import io.karatelabs.common.Json;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -108,14 +107,27 @@ public class AwsSigV4AuthHandler implements AuthHandler {
 
     @Override
     public void apply(HttpRequestBuilder builder) {
-        URI uri = URI.create(builder.getUri());
-        builder.header("Host", host(uri));
+        SentUrl url = SentUrl.of(builder.getUri());
+        builder.header("Host", url.hostAndPort());
         Map<String, List<String>> headers = new LinkedHashMap<>();
         for (String name : builder.getHeaders().keySet()) {
             headers.put(name, builder.getHeaderValues(name));
         }
         byte[] payload = builder.getBody() == null ? new byte[0] : Json.toBytes(builder.getBody());
-        sign(builder.getMethod(), uri, headers, payload).headers().forEach(builder::header);
+        sign(builder.getMethod(), url, headers, payload).headers().forEach(builder::header);
+    }
+
+    @Override
+    public void applyPreview(HttpRequestBuilder builder) {
+        builder.header("X-Amz-Date", "<your-aws-date>");
+        if (sessionToken != null) {
+            builder.header("X-Amz-Security-Token", "<your-aws-session-token>");
+        }
+        if ("s3".equals(service)) {
+            builder.header("x-amz-content-sha256", "<your-aws-content-sha256>");
+        }
+        builder.header("Authorization", ALGORITHM + " Credential=" + accessKey + "/<your-aws-date>/" + region + "/" + service
+                + "/aws4_request, SignedHeaders=<your-aws-signed-headers>, Signature=<your-aws-signature>");
     }
 
     @Override
@@ -125,8 +137,8 @@ public class AwsSigV4AuthHandler implements AuthHandler {
 
     @Override
     public void resign(HttpRequest request) {
-        URI uri = URI.create(request.getUrlAndPath());
-        replace(request, "Host", host(uri));
+        SentUrl url = SentUrl.of(request.getUrlAndPath());
+        replace(request, "Host", url.hostAndPort());
         Map<String, List<String>> headers = new LinkedHashMap<>();
         request.getHeaders().forEach((name, values) -> {
             if (values != null && !values.isEmpty()) { // the client sends none for these
@@ -134,7 +146,7 @@ public class AwsSigV4AuthHandler implements AuthHandler {
             }
         });
         byte[] payload = request.getBody() == null ? new byte[0] : request.getBody();
-        sign(request.getMethod(), uri, headers, payload).headers().forEach((name, value) -> replace(request, name, value));
+        sign(request.getMethod(), url, headers, payload).headers().forEach((name, value) -> replace(request, name, value));
     }
 
     // every spelling of the name goes: one a listener put would be sent beside the signed header
@@ -145,18 +157,14 @@ public class AwsSigV4AuthHandler implements AuthHandler {
         request.putHeader(name, value);
     }
 
-    private static String host(URI uri) {
-        return uri.getPort() == -1 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
-    }
-
-    private Signed sign(String method, URI uri, Map<String, List<String>> headers, byte[] payload) {
+    private Signed sign(String method, SentUrl url, Map<String, List<String>> headers, byte[] payload) {
         headers.forEach((name, values) -> {
             // the client writes a header as ISO-8859-1, so a wider value would be sent as '??'
             if (!UNSIGNED_HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !values.stream().allMatch(AwsSigV4AuthHandler::ascii)) {
                 throw new RuntimeException("auth type 'aws' cannot sign header '" + name + "': the value is not ASCII");
             }
         });
-        return sign(method, uri.getRawPath(), uri.getRawQuery(), headers, payload);
+        return sign(method, url.path(), url.query(), headers, payload);
     }
 
     private static boolean ascii(String value) {
@@ -270,7 +278,8 @@ public class AwsSigV4AuthHandler implements AuthHandler {
     }
 
     private static String decode(String s) {
-        return URLDecoder.decode(s, StandardCharsets.UTF_8);
+        // a % that starts no escape stands for itself
+        return URLDecoder.decode(HttpUtils.escapeForUri(s, false), StandardCharsets.UTF_8);
     }
 
     private static boolean unreserved(byte b) {

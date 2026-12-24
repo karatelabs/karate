@@ -25,6 +25,8 @@ package io.karatelabs.http;
 
 import io.karatelabs.js.FlowControlSignal;
 
+import java.util.Locale;
+
 /**
  * Signal thrown by {@link ServerMarkupContext#redirect(String)} and
  * {@link ServerMarkupContext#switchTemplate(String)} to cleanly abort
@@ -44,7 +46,7 @@ public class TemplateFlowSignal extends RuntimeException implements FlowControlS
     private final Kind kind;
 
     public TemplateFlowSignal(Kind kind) {
-        super(kind.name().toLowerCase());
+        super(kind.name().toLowerCase(Locale.ROOT));
         this.kind = kind;
     }
 

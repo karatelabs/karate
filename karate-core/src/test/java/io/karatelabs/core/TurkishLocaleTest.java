@@ -29,6 +29,7 @@ import io.karatelabs.driver.cdp.CdpDriverOptions;
 import io.karatelabs.http.BasicAuthHandler;
 import io.karatelabs.http.HttpRequest;
 import io.karatelabs.http.HttpRequestBuilder;
+import io.karatelabs.http.TemplateFlowSignal;
 import io.karatelabs.output.LogContext;
 import io.karatelabs.output.LogLevel;
 import org.junit.jupiter.api.AfterEach;
@@ -183,6 +184,11 @@ class TurkishLocaleTest {
         }
         String json = Files.readString(dir.resolve("reports/cucumber-json/Invoice.json"));
         assertEquals("invoice", Json.of(json).get("$[0].id"));
+    }
+
+    @Test
+    void templateFlowSignalNamesItsKind() {
+        assertEquals("redirect", new TemplateFlowSignal(TemplateFlowSignal.Kind.REDIRECT).getMessage());
     }
 
 }

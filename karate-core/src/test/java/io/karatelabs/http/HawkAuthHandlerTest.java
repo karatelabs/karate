@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -148,6 +149,21 @@ class HawkAuthHandlerTest {
         request.setMethod("POST");
         http.send(request);
         assertEquals(List.of("Custom abc"), request.getHeaderValues("Authorization"));
+    }
+
+    @Test
+    void aUrlJavaUriRejectsIsSignedAsItIsSent() {
+        HawkAuthHandler hawk = new HawkAuthHandler(config("timestamp", "1353832234", "nonce", "j4h3g2"));
+        HttpRequestBuilder http = new HttpRequestBuilder(new InMemoryHttpClient());
+        HttpRequest request = http.url("http://my_host.test:8000/a|b?q={x} y").method("GET").auth(hawk).build();
+        String normalized = "hawk.1.header\n1353832234\nj4h3g2\nGET\n/a|b?q={x}%20y\nmy_host.test\n8000\n\n\n";
+        String mac = Base64.getEncoder().encodeToString(JwtAuthHandler.hmac("HS256",
+                config().get("authKey").toString().getBytes(StandardCharsets.UTF_8), normalized.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(request.getHeader("Authorization").endsWith("mac=\"" + mac + "\""), request.getHeader("Authorization"));
+        String built = request.getHeader("Authorization");
+        request.putHeader("X-New", "n");
+        http.send(request);
+        assertEquals(built, request.getHeader("Authorization"));
     }
 
 }

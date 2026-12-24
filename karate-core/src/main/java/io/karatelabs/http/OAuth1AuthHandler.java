@@ -28,7 +28,6 @@ import io.karatelabs.common.Json;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
-import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -265,9 +264,9 @@ public class OAuth1AuthHandler implements AuthHandler {
                 params.add(new String[]{extension[0], value});
             }
         }
-        URI parsed = URI.create(uri);
+        SentUrl sent = SentUrl.of(uri);
         List<String[]> all = new ArrayList<>(params);
-        String rawQuery = parsed.getRawQuery();
+        String rawQuery = sent.query();
         if (rawQuery != null) {
             for (String pair : rawQuery.split("&")) {
                 if (!pair.isEmpty()) {
@@ -282,7 +281,7 @@ public class OAuth1AuthHandler implements AuthHandler {
         }
         // sorted by name then value, both encoded: ' ' sorts before any character an encoded string holds
         normalized.sort(Comparator.comparing(s -> EQUALS.matcher(s).replaceFirst(" ")));
-        String baseString = encode(method.toUpperCase(Locale.ROOT)) + "&" + encode(baseUri(parsed)) + "&"
+        String baseString = encode(method.toUpperCase(Locale.ROOT)) + "&" + encode(baseUri(sent)) + "&"
                 + encode(String.join("&", normalized));
         String signature = signature(baseString);
         AuthHandlers.report(onCredential, signature);
@@ -296,12 +295,12 @@ public class OAuth1AuthHandler implements AuthHandler {
         }
     }
 
-    private static String baseUri(URI uri) {
-        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        int port = uri.getPort();
+    private static String baseUri(SentUrl url) {
+        String scheme = url.uri().getScheme().toLowerCase(Locale.ROOT);
+        int port = url.port();
         boolean defaultPort = port == -1 || ("http".equals(scheme) && port == 80) || ("https".equals(scheme) && port == 443);
-        String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
-        return scheme + "://" + uri.getHost().toLowerCase(Locale.ROOT) + (defaultPort ? "" : ":" + port) + path;
+        String path = url.path() == null || url.path().isEmpty() ? "/" : url.path();
+        return scheme + "://" + url.host().toLowerCase(Locale.ROOT) + (defaultPort ? "" : ":" + port) + path;
     }
 
     private String authorization(List<String[]> params) {

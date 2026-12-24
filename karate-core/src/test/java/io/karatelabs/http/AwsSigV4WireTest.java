@@ -522,12 +522,36 @@ class AwsSigV4WireTest {
     }
 
     @Test
-    @Disabled("a URL with a character java.net.URI rejects cannot be signed")
     void c02d_url_query_java_uri_rejects() {
         signedOnTheWire(1, """
                 * url 'BASE/items?q=a|b&r={x}&s=a b'
                 * method get
                 """);
+    }
+
+    static final String REJECTED_URLS = """
+            * url 'BASE/a|b/{c}/d e/é?q=a|b&r={x}&s=a b&u=é&enc=%2F'
+            * method get
+            * url 'BASE?q=a|b'
+            * method get
+            """;
+
+    @Test
+    void c02e_url_path_java_uri_rejects() {
+        signedOnTheWire(2, REJECTED_URLS);
+        assertEquals("/a|b/{c}/d%20e/%C3%A9?q=a|b&r={x}&s=a%20b&u=%C3%A9&enc=%2F", received.get(0).target);
+    }
+
+    @Test
+    void c02f_url_path_java_uri_rejects_s3() {
+        signedOnTheWire("s3", 2, REJECTED_URLS);
+    }
+
+    @Test
+    void c02g_url_java_uri_rejects_signed_again_after_a_listener() {
+        onEnter = r -> r.putHeader("X-New", "n");
+        signedOnTheWire("s3", 2, REJECTED_URLS);
+        assertEquals("n", wire(0, "x-new"));
     }
 
     @Test
@@ -873,7 +897,6 @@ class AwsSigV4WireTest {
     }
 
     @Test
-    @Disabled("under auth a hostname with an underscore is sent with an empty Host")
     void c09c_underscore_host_through_proxy() {
         run("s3", null, """
                 * configure proxy = 'BASE'
@@ -882,6 +905,18 @@ class AwsSigV4WireTest {
                 """);
         check(1, AS_SENT);
         assertEquals("my_bucket.example.test", wire(0, "host"));
+    }
+
+    @Test
+    void c09c_underscore_host_with_port_signed_again_after_a_listener() {
+        onEnter = r -> r.putHeader("X-New", "n");
+        run("s3", null, """
+                * configure proxy = 'BASE'
+                * url 'http://my_bucket.example.test:8080/items'
+                * method get
+                """);
+        check(1, AS_SENT);
+        assertEquals("my_bucket.example.test:8080", wire(0, "host"));
     }
 
     @Test
@@ -1214,8 +1249,13 @@ class AwsSigV4WireTest {
     }
 
     void curl(Object body) throws Exception {
-        HttpRequestBuilder b = new HttpRequestBuilder(null).url(base + "/items").method("post").param("q", "a b").body(body)
+        curl(b -> b.body(body));
+    }
+
+    void curl(Consumer<HttpRequestBuilder> with) throws Exception {
+        HttpRequestBuilder b = new HttpRequestBuilder(null).url(base + "/items").method("post").param("q", "a b")
                 .auth(new AwsSigV4AuthHandler(config()));
+        with.accept(b);
         String curl = b.toCurlCommand();
         assertFalse(curl.contains(SECRET));
         Process p = new ProcessBuilder("sh", "-c", curl.replaceFirst("^curl", "curl -s")).redirectErrorStream(true).start();
@@ -1231,18 +1271,36 @@ class AwsSigV4WireTest {
     }
 
     @Test
-    @Disabled("the curl export writes a body other than the one signed")
     void c14b_curl_export_runs_json_with_slash() throws Exception {
         curl(new java.util.LinkedHashMap<>(Map.of("a", "x/y")));
     }
 
     @Test
-    @Disabled("the curl preview signs")
+    void c14b_curl_export_runs_xml() throws Exception {
+        curl(io.karatelabs.common.Xml.toXmlDoc("<a>x/y</a>"));
+        assertTrue(new String(received.get(0).body).contains("<a>x/y</a>"));
+    }
+
+    @Test
+    void c14b_curl_export_runs_form() throws Exception {
+        curl(b -> b.formField("a", "x y*~/é").formField("b", "2"));
+    }
+
+    @Test
+    void c14b_curl_export_runs_params_and_no_body() throws Exception {
+        curl(b -> {
+        });
+        assertEquals(0, received.get(0).body.length);
+    }
+
+    @Test
     void c14c_curl_preview_does_not_sign() {
         String curl = new HttpRequestBuilder(null).url(base + "/items").method("get")
                 .auth(new AwsSigV4AuthHandler(config())).toCurlCommandPreview();
         assertFalse(curl.contains(SECRET));
-        assertFalse(curl.matches("(?s).*Signature=[0-9a-f]{64}.*"), curl);
+        assertFalse(curl.contains("SESSIONTOKEN"), curl);
+        assertFalse(curl.matches("(?s).*[0-9a-f]{64}.*"), curl);
+        assertTrue(curl.contains("Signature=<your-aws-signature>"), curl);
     }
 
     String log() {
@@ -1261,7 +1319,6 @@ class AwsSigV4WireTest {
     }
 
     @Test
-    @Disabled("the step log shows X-Amz-Security-Token")
     void c14e_step_log_masks_session_token() {
         run("s3", "SESSIONTOKEN", "* url 'BASE/items'\n* method get\n");
         assertFalse(log().contains("SESSIONTOKEN"), log());

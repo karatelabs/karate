@@ -219,6 +219,13 @@ class AwsSigV4AuthHandlerTest {
     }
 
     @Test
+    void testPercentThatStartsNoEscapeIsLiteralInTheQuery() {
+        Map<String, Object> config = Map.of("accessKey", ACCESS_KEY, "secretKey", SECRET_KEY, "region", "us-east-1", "service", "execute-api");
+        String canonical = new AwsSigV4AuthHandler(config).sign("GET", "/", "q=100%&r=a+b", Map.of(), new byte[0]).canonicalRequest();
+        assertEquals("q=100%25&r=a%20b", canonical.split("\n")[2]);
+    }
+
+    @Test
     void testMissingConfig() {
         Map<String, Object> config = config("s3", null);
         config.remove("region");

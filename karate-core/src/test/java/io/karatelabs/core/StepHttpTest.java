@@ -287,6 +287,55 @@ class StepHttpTest {
     }
 
     @Test
+    void testFormFieldListSendsOneFieldPerElement() {
+        List<String> bodies = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            bodies.add(req.getBodyString());
+            return status(200);
+        });
+        assertPassed(run(client, """
+            * url 'http://test'
+            * form field x = ['1', null, 2]
+            * method post
+            * form fields { x: ['1', null, 2] }
+            * method post
+            """));
+        assertEquals(List.of("x=1&x=2", "x=1&x=2"), bodies);
+    }
+
+    @Test
+    void testFormFieldNullIsOmittedAsParamDoes() {
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> json("{ \"body\": \"" + req.getBodyString() + "\" }"));
+        assertPassed(run(client, """
+            * url 'http://test'
+            * form field a = 1
+            * form field gone = null
+            * form fields { b: 2, gone: null }
+            * method post
+            * match response.body == 'a=1&b=2'
+            """));
+    }
+
+    @Test
+    void testFormFieldListOnGetGoesToTheQueryAsParamDoes() {
+        List<String> urls = new ArrayList<>();
+        InMemoryHttpClient client = new InMemoryHttpClient(req -> {
+            urls.add(req.getUrlAndPath());
+            return status(200);
+        });
+        assertPassed(run(client, """
+            * url 'http://test'
+            * param x = ['1', null, 2]
+            * method get
+            * form field x = ['1', null, 2]
+            * method get
+            * form fields { x: ['1', null, 2] }
+            * method get
+            """));
+        assertEquals(List.of("http://test?x=1&x=2", "http://test?x=1&x=2", "http://test?x=1&x=2"), urls);
+    }
+
+    @Test
     void testCookie() {
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
             String cookie = req.getHeader("Cookie");

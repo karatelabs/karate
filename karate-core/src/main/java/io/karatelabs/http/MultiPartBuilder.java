@@ -51,7 +51,7 @@ public class MultiPartBuilder {
     private final boolean multipart;
     private final String defaultCharset;
     private final HttpPostRequestEncoder encoder;
-    private Map<String, Object> formFields; // only for the edge case of GET
+    private Map<String, List<String>> formFields; // only for the edge case of GET
     private final StringBuilder bodyForDisplay = new StringBuilder();
 
     private final List<Part> parts = new ArrayList<>();
@@ -73,7 +73,7 @@ public class MultiPartBuilder {
         this.boundary = boundary;
     }
 
-    public Map<String, Object> getFormFields() {
+    public Map<String, List<String>> getFormFields() {
         return formFields;
     }
 
@@ -145,7 +145,7 @@ public class MultiPartBuilder {
                 formFields = new HashMap<>();
             }
             for (String s : list) {
-                formFields.put(name, s);
+                formFields.computeIfAbsent(name, k -> new ArrayList<>()).add(s);
                 try {
                     encoder.addBodyAttribute(name, s);
                 } catch (Exception e) {
