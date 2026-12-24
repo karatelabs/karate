@@ -766,7 +766,7 @@ public class KarateJsUtils {
     /**
      * Convert an XML node to an appropriate value.
      * Attributes return their value, leaf nodes return text content,
-     * complex nodes return as a new XML document.
+     * complex nodes return as a new XML document, and a document is returned as it is.
      */
     static Object nodeToValue(Node node) {
         if (node.getNodeType() == Node.ATTRIBUTE_NODE) {
@@ -775,6 +775,9 @@ public class KarateJsUtils {
         if (Xml.getChildElementCount(node) == 0) {
             // Leaf node - return text content
             return node.getTextContent();
+        }
+        if (node.getNodeType() == Node.DOCUMENT_NODE) {
+            return node; // the XPath /, or one that ends there
         }
         // Return as a new XML document
         return Xml.toNewDocument(node);
