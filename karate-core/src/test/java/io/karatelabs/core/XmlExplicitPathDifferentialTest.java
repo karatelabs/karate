@@ -462,6 +462,7 @@ class XmlExplicitPathDifferentialTest {
     private static final String NOT_XML = "an XPath after $ is read from XML only";
     private static final String JSON_PATH = "a JSON path after an XML variable reads it";
     private static final String SPACED = "a marker written with a space holds for what is not there";
+    private static final String WHOLE = "the XPath / reads the whole document";
     private static final Pattern JSON_PATH_AFTER = Pattern.compile("(\\w+)\\s+\\$.*", Pattern.DOTALL);
 
     private static boolean holdsNoXml(ScenarioRuntime runtime, String text, Matcher xpath) {
@@ -502,6 +503,9 @@ class XmlExplicitPathDifferentialTest {
     static String meant(ScenarioRuntime runtime, String text, String was, String is) {
         if (text.contains("karate.toJson(")) {
             return "karate.toJson(xml) returns the object";
+        }
+        if (text.equals("doc /")) {
+            return is.equals(escape(outcome(runtime, "doc"))) ? WHOLE : null; // it was an error
         }
         Matcher match = MATCH.matcher(text);
         if (!match.matches()) {
@@ -582,7 +586,7 @@ class XmlExplicitPathDifferentialTest {
         // every change the guide lists is one the corpus meets, so none is allowed for nothing
         assertEquals(Set.of("karate.toJson(xml) returns the object", "an xsi:nil element is null", "an XPath that finds nothing is null and not present",
                 "a bracket path that finds nothing is not present", "an empty element is present and null", "XML matches a JSON object",
-                "an element that only declares namespaces is matched as its content", NOT_XML, JSON_PATH, SPACED), meant.keySet());
+                "an element that only declares namespaces is matched as its content", NOT_XML, JSON_PATH, SPACED, WHOLE), meant.keySet());
     }
 
     private static final Pattern SPELLING = Pattern.compile("(match )?(get |\\$)?(\\w+)\\s+((?:/|count\\(|\\$).*)|(match )?(\\$)(\\w+)(/.*)", Pattern.DOTALL);

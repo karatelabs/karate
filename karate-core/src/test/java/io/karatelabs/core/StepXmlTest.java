@@ -26,6 +26,8 @@ package io.karatelabs.core;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Node;
 
+import java.util.List;
+
 import static io.karatelabs.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -65,6 +67,25 @@ class StepXmlTest {
             """);
         assertPassed(sr);
         assertEquals("bar", get(sr, "result"));
+    }
+
+    @Test
+    void testXPathOfTheWholeDocument() {
+        for (String read : List.of("get response /", "$response/", "response /", "karate.xmlPath(response, '/')", "karate.get('$response/')", "get response /root/..")) {
+            ScenarioRuntime sr = run("""
+                * def response = <root><foo>bar</foo></root>
+                * def result = %s
+                """.formatted(read));
+            assertPassed(sr);
+            assertSame(get(sr, "response"), get(sr, "result"), read);
+        }
+        for (String actual : List.of("/", "response /", "$response/", "get response /")) {
+            assertPassed(run("""
+                * def response = <root><foo>bar</foo></root>
+                * match %1$s == <root><foo>bar</foo></root>
+                * match %1$s != <root><foo>baz</foo></root>
+                """.formatted(actual)));
+        }
     }
 
     @Test
