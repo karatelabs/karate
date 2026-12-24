@@ -53,6 +53,7 @@ public class Operation {
     boolean pass = true;
     private String failReason;
     private Engine sandbox; // root only: where the policy sends markers it does not trust
+    private java.util.Map<String, String> cutOut; // root only, by identity: a marker this match made, and the one it was part of
     private final BiFunction<String, String, io.karatelabs.parser.Node> programs; // root only: parsed markers for engine, or null; Node is taken by DOM
     private final XmlActual xmlActual; // root only: null unless the actual value was read out of XML by a path
     private Xml.ElementMap asItIs; // root only: the pair a marker is being matched against whole, not reduced beneath
@@ -117,6 +118,20 @@ public class Operation {
             sandbox = new Engine();
         }
         return sandbox;
+    }
+
+    /** Notes on the root that this match made {@code marker} out of {@code writtenAs}: see {@link MarkerPolicy#trustedAs}. */
+    private void cutOut(String marker, String writtenAs) {
+        Operation root = context.root;
+        if (root.cutOut == null) {
+            root.cutOut = new java.util.IdentityHashMap<>();
+        }
+        root.cutOut.put(marker, root.cutOut.getOrDefault(writtenAs, writtenAs));
+    }
+
+    /** The marker a step or a value held, of which {@code marker} is a part this match cut out; null if it is none. */
+    String writtenAs(String marker) {
+        return cutOut == null ? null : cutOut.get(marker);
     }
 
     /** Runs the JS of a marker in the engine the policy picks for it, with {@code $} and {@code _} bound. */
@@ -774,6 +789,7 @@ public class Operation {
                                 macro = "#" + macro;
                             }
                             if (macro.startsWith("#")) {
+                                cutOut(macro, expStr);
                                 Operation mo = new Operation(context, Match.Type.EACH_EQUALS, actual, new Value(macro), matchEachEmptyAllowed);
                                 mo.execute();
                                 return mo.pass ? pass() : fail("all array elements matched");

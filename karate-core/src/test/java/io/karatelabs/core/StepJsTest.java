@@ -27,6 +27,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
+
 import static io.karatelabs.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -294,19 +296,26 @@ class StepJsTest {
     }
 
     @Test
-    void testMatchMarkerBuiltAtRuntimeResolvesAgainstScenario() {
-        // outside a mock nothing arrives off the wire, so a marker assembled at runtime (not
-        // written in the feature) still sees the scenario's variables on every match path
-        ScenarioRuntime sr = run(SCHEMAS + """
-            * def marker = '#[] ' + 'mySchemas.MySchema'
-            * match responses == marker
-            * match karate.match(responses, marker).pass == true
-            * match karate.match("responses == marker").pass == true
+    void testMatchMarkerBuiltAtRuntimeSeesNoVariables() {
+        // a marker assembled at runtime is in no text the author wrote, and a response can hold
+        // one as well: on every match path it runs where it reaches no variable of the scenario
+        String marker = "* def marker = '#[] ' + 'mySchemas.MySchema'\n";
+        for (String step : List.of(
+                "* match responses == marker",
+                "* def result = karate.match(responses, marker)",
+                "* match responses == '#(marker)'")) {
+            assertFailedWith(run(SCHEMAS + marker + step), "not in the test's own text");
+        }
+        assertFailedWith(run(SCHEMAS + """
             * def nested = ({ id: '#? _ == ' + 'mySchemas.Id' })
             * match response contains nested
-            * match karate.match(response.id, nested.id).pass == true
-            """);
-        assertPassed(sr);
+            """), "not in the test's own text");
+        // what it is given to match is all it needs
+        assertPassed(run(SCHEMAS + """
+            * def marker = '#? _.length ' + '> 0'
+            * match responses == marker
+            * match karate.match(responses, marker).pass == true
+            """));
     }
 
     // The one-arg karate.match("...") form delegates to the same evaluator the `match`

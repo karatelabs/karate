@@ -57,7 +57,11 @@ public class MatchContext {
     }
 
     Engine engineFor(String marker) {
-        return policy == null || policy.trusted(marker) ? engine : root.sandbox();
+        if (policy == null) {
+            return engine;
+        }
+        String writtenAs = root.writtenAs(marker);
+        return (writtenAs == null ? policy.trusted(marker) : policy.trustedAs(marker, writtenAs)) ? engine : root.sandbox();
     }
 
     /**

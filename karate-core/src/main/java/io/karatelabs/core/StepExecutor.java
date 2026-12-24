@@ -1186,14 +1186,28 @@ public class StepExecutor {
         runtime.setVariable(name, xmlString);
     }
 
+    /**
+     * Evaluates {@code expr} as JS. A literal it is - an object, an array or a quoted string, as
+     * in {@code string s = 'Hello #(name)'} - is a template in the strings written in it.
+     */
+    private Object evalJsTemplate(String expr) {
+        String js = wrapJsonLikeExpression(expr);
+        if (runtime.isMock()) {
+            return processEmbeddedExpressions(runtime.evalAuthored(js));
+        }
+        char first = js.isEmpty() ? 0 : js.charAt(0);
+        if (first != '(' && first != '\'' && first != '"' && first != '`') {
+            return runtime.evalAuthored(js);
+        }
+        return evalWritten(runtime.parseAuthored(js, null), false, false);
+    }
+
     private void executeString(Step step) {
         String text = step.getText();
         int eqIndex = StepUtils.findAssignmentOperator(text);
         String name = text.substring(0, eqIndex).trim();
         String expr = text.substring(eqIndex + 1).trim();
-        Object value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
-        // Process embedded expressions like #(foo)
-        value = processEmbeddedExpressions(value);
+        Object value = evalJsTemplate(expr);
         // Convert to string representation - XML uses Xml.toString(), others use JSON
         String stringValue;
         if (value instanceof Node) {
@@ -1215,8 +1229,7 @@ public class StepExecutor {
         } else {
             // Expression: bytes data = someVar / read('file')
             String expr = text.substring(eqIndex + 1).trim();
-            value = runtime.evalAuthored(wrapJsonLikeExpression(expr));
-            value = processEmbeddedExpressions(value);
+            value = evalJsTemplate(expr);
         }
         runtime.setVariable(name, Json.toBytes(value));
     }
@@ -1436,10 +1449,12 @@ public class StepExecutor {
     /** {@link #evalMatchString} for the text of a step. */
     private Result matchString(String expression, String docString) {
         Set<String> outer = expectedLiteral;
+        Object outerWritten = expectedWritten;
         try {
             return matchStringLiteral(expression, docString);
         } finally {
             expectedLiteral = outer;
+            expectedWritten = outerWritten;
         }
     }
 
@@ -1453,24 +1468,20 @@ public class StepExecutor {
             idleXmlActual = xml;
             xml = null;
         }
-        Object expected;
         expectedLiteral = Set.of();
-        if (docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())) {
-            // DocString provides the expected value (e.g. match foo contains deep """ {...} """)
-            expected = evalMatchExpression(docString, true);
-        } else {
-            expected = evalMatchExpression(expr.getExpectedExpr(), true);
-        }
-        Match.Type matchType = Match.Type.valueOf(expr.getMatchTypeName());
-        boolean matchEachEmptyAllowed = runtime.getConfig().isMatchEachEmptyAllowed();
+        expectedWritten = null;
         String expectedExpr = docString != null && (expr.getExpectedExpr() == null || expr.getExpectedExpr().isEmpty())
                 ? docString : expr.getExpectedExpr();
+        Object expected = withReadFor(ReadFor.MATCH, () -> evalMatchExpression(expectedExpr, true));
+        Match.Type matchType = Match.Type.valueOf(expr.getMatchTypeName());
+        boolean matchEachEmptyAllowed = runtime.getConfig().isMatchEachEmptyAllowed();
         Set<String> literal = expectedLiteral;
+        Object written = expectedWritten;
         if (expectedExpr != null && StepUtils.isSingleQuotedLiteral(expectedExpr.trim())) {
             String quoted = expectedExpr.trim();
             literal = Set.of(quoted.substring(1, quoted.length() - 1));
         }
-        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(), matchRootPath(expr.getActualExpr()),
+        Result result = Match.execute(runtime.getEngine(), runtime.markerPolicy(written), matchRootPath(expr.getActualExpr()),
                 matchType, actual, expected, matchEachEmptyAllowed, xml, runtime.markerPrograms(literal));
         // fired before the caller throws, so a failed match still carries its evidence
         fireMatchEvent(matchType, expr.getActualExpr(), expectedExpr, actual, expected, result);
@@ -1515,6 +1526,8 @@ public class StepExecutor {
     private Set<String> embeddedLiteral;
     // the strings of the JSON literal a match step wrote as its expected side: see ScenarioRuntime.markerPrograms
     private Set<String> expectedLiteral = Set.of();
+    // the literal a match step wrote as its expected side, as parsed, or null: see ScenarioRuntime.markerPolicy
+    private Object expectedWritten;
     // the condition a step wrote, held by identity: one installed by text built at run time is not
     private String authoredRetryUntil;
 
@@ -1537,7 +1550,11 @@ public class StepExecutor {
 
         // Handle XML literal - expression starting with <
         if (expr.startsWith("<")) {
-            return toXmlDoc(expr);
+            Document doc = toXmlDoc(expr);
+            if (forMatch) {
+                expectedWritten = doc;
+            }
+            return doc;
         }
 
         // Handle JSON literal - expression starting with { or [
@@ -1549,8 +1566,11 @@ public class StepExecutor {
                 // Process embedded expressions like #(varName) in the parsed JSON
                 Set<String> strings = runtime.admitsAuthored() ? literalStrings(value, new HashSet<>()) : null;
                 Object processed = withEmbeddedLiteral(strings, () -> processEmbeddedExpressions(value, false, forMatch));
-                if (forMatch && strings != null) {
-                    expectedLiteral = strings;
+                if (forMatch) {
+                    expectedWritten = value;
+                    if (strings != null) {
+                        expectedLiteral = strings;
+                    }
                 }
                 return processed;
             } catch (Exception e) {
@@ -1700,7 +1720,19 @@ public class StepExecutor {
         Object result;
         try {
             String js = wrapJsonLikeExpression(expr);
-            result = xml == null ? runtime.evalAuthored(js) : evalPath(js, xml);
+            if (forMatch && xml == null && expr.indexOf('#') != -1 && !runtime.isMock()) {
+                // the strings a JS literal wrote are the step's own, as those of a JSON literal are
+                io.karatelabs.parser.Node program = runtime.parseAuthored(js, null);
+                result = runtime.eval(program);
+                Set<String> strings = new HashSet<>();
+                WrittenStrings.resolve(program, result, str -> {
+                    strings.add(str);
+                    return str;
+                }, null);
+                expectedWritten = strings;
+            } else {
+                result = xml == null ? runtime.evalAuthored(js) : evalPath(js, xml);
+            }
         } catch (Exception e) {
             if (xml != null && xml.takePath() == XmlRead.ABSENT) {
                 xml.read(); // the error is that of a step from where the XML has nothing
@@ -2019,8 +2051,8 @@ public class StepExecutor {
         if (value instanceof String s) {
             if (StringUtils.looksLikeJson(s)) {
                 try {
-                    // Use JS engine to parse - handles both JSON and JS object literals
-                    return runtime.eval("(" + s + ")");
+                    // parsed, never evaluated: the text is a value, a response as likely as not
+                    return Json.parseLenient(s);
                 } catch (Exception e) {
                     // If parsing fails, return the original string
                     return value;
@@ -2130,31 +2162,58 @@ public class StepExecutor {
             }
         }
 
-        // Default: evaluate as JS. The result is data produced by a JS evaluation —
-        // read() JSON, a karate.call/callSingle variable map, a schema template variable —
-        // not a literal the user typed at this step. Resolve embedded expressions
-        // leniently (defer, don't fail-fast) so an unresolved placeholder carried inside
-        // the result (e.g. a Scenario-Outline example value '#(var)' echoed back through a
-        // called feature's returned variables) is left intact instead of crashing the step.
+        // Default: evaluate as JS. A literal the step wrote - JSON in round brackets, or ES6
+        // shorthand fallen through from above - is a template, but only in the strings written in
+        // it: what it refers to ({ id: '#(id)', body: response }) is data, as is the result of any
+        // other expression - a variable, a call, a response - which is handed on as it is, the
+        // object itself. A file read() loads was resolved by read(), see resolveFile.
+        // The brackets a user wraps a JSON literal in are the documented way to build a re-usable
+        // schema: they keep an optional '##(chunk)' reference alive until the match.
         // IDE integration contract (debugger): JS from a def docstring is evaluated with the feature
         // as its source, so a breakpoint inside the docstring (e.g. in a function body) can stop.
-        Object value = docStringStep == null
-                ? runtime.evalAuthored(wrapJsonLikeExpression(expr))
-                : runtime.evalDocString(wrapJsonLikeExpression(expr), docStringStep);
-        if (value instanceof Map || value instanceof List) {
-            // a literal the step wrote - ES6 shorthand fallen through from above, or JSON in
-            // round brackets - has no source object to keep live: it is resolved now
-            if (live && !StringUtils.looksLikeJson(expr) && !isParenWrappedJson(expr)) {
-                return new LiveValue(value);
+        String js = wrapJsonLikeExpression(expr);
+        boolean schema = isParenWrappedJson(expr);
+        if (runtime.isMock()) {
+            // a mock keeps its own rule, which walks any value: what came in a request is marked
+            // and left alone, and the rest runs only as ScenarioRuntime.embeddedTrusted allows
+            Object value = docStringStep == null ? runtime.evalAuthored(js) : runtime.evalDocString(js, docStringStep);
+            if (value instanceof Map || value instanceof List) {
+                if (live && !isParenWrappedJson(js)) {
+                    return new LiveValue(value);
+                }
+                value = processEmbeddedExpressions(value, true, schema);
             }
-            // A JSON literal the user deliberately wrapped in round brackets is the documented
-            // escape hatch for building a re-usable schema: the brackets exist precisely to keep
-            // an optional '##(chunk)' reference alive until the match. Everything else reaching
-            // here is incidental data (a read() result, a called feature's variable map), where
-            // '##(chunk)' still means "inline the chunk, drop the key if null".
-            value = processEmbeddedExpressions(value, true, isParenWrappedJson(expr));
+            return value;
         }
-        return value;
+        // what was parsed says whether the step wrote a literal, however many brackets it is in
+        io.karatelabs.parser.Node program = runtime.parseAuthored(js, docStringStep);
+        if (WrittenStrings.isLiteral(program)) {
+            boolean forMatch = expr.charAt(0) == '(';
+            return withReadFor(forMatch ? ReadFor.SCHEMA : ReadFor.DATA, () -> evalWritten(program, true, forMatch));
+        }
+        Object value;
+        ReadFor outer = readFor;
+        readFor = ReadFor.DATA; // this may be a step run from inside a match
+        try {
+            value = runtime.eval(program);
+        } finally {
+            readFor = outer;
+        }
+        return live && (value instanceof Map || value instanceof List) ? new LiveValue(value) : value;
+    }
+
+    /**
+     * Evaluates JS a step wrote and resolves the embedded expressions of the strings its literal
+     * wrote, and of no other string in the result: see {@link WrittenStrings}.
+     */
+    private Object evalWritten(io.karatelabs.parser.Node program, boolean lenient, boolean forMatch) {
+        Object value = runtime.eval(program);
+        if (!(value instanceof Map || value instanceof List || value instanceof String)) {
+            return value;
+        }
+        boolean authored = runtime.admitsAuthored();
+        return WrittenStrings.resolve(program, value, str -> str.indexOf('#') == -1 ? str
+                : withEmbeddedLiteral(authored ? Set.of(str) : null, () -> processEmbeddedString(str, lenient, forMatch)), REMOVE_MARKER);
     }
 
     /**
@@ -2453,9 +2512,9 @@ public class StepExecutor {
         // v1 parity: a body a JS expression evaluates to (`request form`) is the object itself,
         // read when the request is built, so a `set` or JS assignment to it between `request`
         // and `method` is sent - the pattern of a body declared once in a Background and changed
-        // per Scenario. Its embedded expressions are resolved then, onto a copy (resolveLive), by
-        // whichever step builds the request (`method`, `soap action`). Any other body - a literal
-        // the step wrote, a call / $ / get result - is resolved now, as before, and only once.
+        // per Scenario. It is copied then (resolveLive), by whichever step builds the request
+        // (`method`, `soap action`). Any other body - a literal the step wrote, a call / $ / get
+        // result - is taken now, a literal with its embedded expressions resolved.
         Object body = evalKarateExpression(expr, null, true);
         if (body instanceof LiveValue live) {
             http().body(live.value(), this::resolveLive);
@@ -3496,10 +3555,8 @@ public class StepExecutor {
         if (key.equals("headers") || key.equals("cookies")) {
             // v1 parity: `configure headers = obj` (and cookies) must hold a live
             // reference to the source object so mutations made after the configure
-            // step are reflected on the wire. evalKarateExpression rebuilds Maps via
-            // processEmbeddedExpressions, which detaches the value into a snapshot;
-            // skip that here and instead resolve embedded #(...) expressions per
-            // request on a fresh copy (where config headers/cookies are applied).
+            // step are reflected on the wire: each request takes a fresh copy of it
+            // (where config headers/cookies are applied).
             value = evalConfigReferenceExpression(expr);
         } else {
             value = evalKarateExpression(expr);
@@ -3509,11 +3566,8 @@ public class StepExecutor {
 
     /**
      * Evaluate a {@code configure headers}/{@code configure cookies} RHS while
-     * preserving object identity. Unlike {@link #evalKarateExpression(String)},
-     * this does NOT walk the result to resolve embedded {@code #(...)} expressions
-     * (which would rebuild Maps/Lists into a detached snapshot). For a bare variable
-     * reference this returns the live object the user can keep mutating; embedded
-     * expressions are left intact and resolved at request-build time.
+     * preserving object identity. For a bare variable reference this returns the
+     * live object the user can keep mutating, read at request-build time.
      */
     private Object evalConfigReferenceExpression(String expr) {
         if (expr == null || expr.isEmpty()) {
@@ -3527,20 +3581,59 @@ public class StepExecutor {
         if (StringUtils.looksLikeJson(expr)) {
             return evalKarateExpression(expr);
         }
+        String js = wrapJsonLikeExpression(expr);
+        if (!runtime.isMock()) {
+            // a JS literal the step wrote is resolved now as well, in the strings written in it
+            io.karatelabs.parser.Node program = runtime.parseAuthored(js, null);
+            if (WrittenStrings.isLiteral(program)) {
+                return evalWritten(program, true, false);
+            }
+            return runtime.eval(program);
+        }
         // Bare variable / JS expression: return the live object so mutations made
-        // after the configure step are reflected. Any embedded #(...) it carries is
-        // left intact and resolved per-request on a fresh copy.
-        return runtime.evalAuthored(wrapJsonLikeExpression(expr));
+        // after the configure step are reflected.
+        return runtime.evalAuthored(js);
     }
 
     /**
-     * Resolve the embedded expressions of a value held live - a {@code request} body, configured
-     * headers or cookies - for the request being built, onto a fresh copy: mutations made to the
-     * source object since are sent, and the source object is never changed (by resolution, or
-     * by per-request header/cookie additions).
+     * A fresh copy of a value held live - a {@code request} body, configured headers or cookies -
+     * for the request being built: mutations made to the source object since are sent, and the
+     * source object is never changed by per-request header/cookie additions. The value came by a
+     * variable, so its strings are data: only a mock, by its own rule, resolves them here.
      */
     private Object resolveLive(Object value) {
-        return value instanceof Map || value instanceof List ? processEmbeddedExpressions(value, true) : value;
+        if (value instanceof Map || value instanceof List) {
+            return runtime.isMock() ? processEmbeddedExpressions(value, true) : StepUtils.deepCopy(value);
+        }
+        return value;
+    }
+
+    /** What the step that calls {@code read()} does with the file: a match resolves its markers itself. */
+    private enum ReadFor { DATA, SCHEMA, MATCH }
+
+    private ReadFor readFor = ReadFor.DATA;
+
+    private Object withReadFor(ReadFor use, java.util.function.Supplier<Object> body) {
+        ReadFor outer = readFor;
+        readFor = use;
+        try {
+            return body.get();
+        } finally {
+            readFor = outer;
+        }
+    }
+
+    /**
+     * The content of a JSON, YAML or CSV file is the author's text, so its embedded expressions
+     * are resolved as {@code read()} loads it, against the variables of the scenario that reads
+     * it. Later it is a value like any other. Not in a mock, which resolves a value when a
+     * step takes it.
+     */
+    Object resolveFile(Object value) {
+        if (readFor == ReadFor.MATCH || runtime.isMock()) {
+            return value;
+        }
+        return processEmbeddedExpressions(value, true, readFor == ReadFor.SCHEMA);
     }
 
     // ========== Browser Driver ==========

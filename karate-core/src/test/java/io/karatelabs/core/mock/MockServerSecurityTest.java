@@ -308,6 +308,15 @@ class MockServerSecurityTest {
         assertEquals(false, roundTrip(matchMock("{ a: 'string' }", "{ a: request.poc }", null).start(), "#(typeof secret)"));
     }
 
+    // a script the mock evaluates is not text its request markers are looked up in
+    @Test
+    void testKarateMatchRequestMarkerInertWhenAScriptHoldsIt(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws java.io.IOException {
+        java.nio.file.Path helper = java.nio.file.Files.writeString(dir.resolve("helper.js"), "({ note: '#(typeof secret)' })");
+        String path = "file:" + helper.toAbsolutePath().toString().replace('\\', '/');
+        assertEquals(false, roundTrip(matchMock("'string'", "request.poc", "* def helper = read('" + path + "')").start(), "#(typeof secret)"));
+        assertEquals(false, roundTrip(matchMock("'string'", "request.poc", "* def helper = karate.call('" + path + "')").start(), "#(typeof secret)"));
+    }
+
     @Test
     void testKarateMatchRequestMarkerEvaluatedWhenOptedIn() {
         MockServer server = matchMock("'string'", "request.poc", "* configure requestExpressionsEnabled = true").start();

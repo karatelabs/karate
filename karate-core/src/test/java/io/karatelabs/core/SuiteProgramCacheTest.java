@@ -501,7 +501,7 @@ class SuiteProgramCacheTest {
                 * def matched = karate.match('o.' + 'b' + " == '#? _ > ' + 3")
                 * match matched.pass == true
                 * def built = ({ y: '#(' + 'o.b * 7' + ')' })
-                * match built == { y: 42 }
+                * match built.y contains 'o.b * 7'
                 """);
         List<String> texts = cachedTexts(runSuite(dir));
         assertFalse(texts.contains("_ > 0"), texts::toString);

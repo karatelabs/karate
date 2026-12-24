@@ -287,6 +287,8 @@ class MatchJsonDifferentialTest {
 
     static String outcome(ScenarioRuntime runtime, String step) {
         try {
+            // the step stands for one a feature wrote, so its markers are the author's
+            runtime.getAuthorTexts().add(step);
             Result result = runtime.getExecutor().evalMatchString(step, null);
             return result.pass ? "pass" : "fail " + result.message;
         } catch (Throwable e) {

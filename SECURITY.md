@@ -32,6 +32,10 @@ How we triage reports:
   Such a deployment is already outside the supported model, so we treat these as
   defense-in-depth hardening. We fix them in the next release, but we don't rate them
   as if Karate were an internet-facing server.
+- **Low severity at most.** Data that the system under test returns reaching evaluation
+  in the test JVM, such as a response body treated as a template. The system under test
+  is inside the trust boundary of the tests written for it: whoever controls it already
+  decides what those tests see. We treat these as defense-in-depth hardening too.
 
 Hardening suggestions are welcome as regular GitHub issues or pull requests.
 

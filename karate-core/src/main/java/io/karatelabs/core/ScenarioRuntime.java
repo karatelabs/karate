@@ -170,7 +170,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     // opt-in only, since it re-opens the injection surface. Defaults to off (request data is data).
     private boolean requestExpressionsEnabled;
     private ScenarioRuntime mockCaller; // the mock runtime a called feature serves, see inheritMockPosture
-    private StringBuilder authorText; // see markerPolicy
+    private StringBuilder authorText; // of a mock, see markerPolicy
+    private final AuthorText authorTexts; // the Suite's, or the caller's or its own when there is no Suite
     private final Set<String> authorTextsAdded = new LinkedHashSet<>();
 
     // Debug support - step navigation
@@ -204,6 +205,9 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         Resource featureResource = scenario.getFeature().getResource();
         // Use custom HTTP client factory from Suite if configured
         Suite suite = featureRuntime != null ? featureRuntime.getSuite() : null;
+        this.authorTexts = suite != null ? suite.getAuthorText()
+                : callerScenario != null ? callerScenario.authorTexts : new AuthorText(null);
+        authorTexts.addFeature(featureResource);
         io.karatelabs.http.HttpClientFactory factory = suite != null ? suite.getHttpClientFactory() : null;
         // Kept, because whoever created the client is the only thing that knows how to release it:
         // the default factory closes, a pooling factory returns it to the pool.
@@ -252,6 +256,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         this.featureRuntime = null;
         this.scenario = scenario;
         this.setupCaller = null;
+        this.authorTexts = new AuthorText(null);
+        authorTexts.addFeature(scenario.getFeature().getResource());
         this.reportDisabled = isReportDisabledTag(scenario);
         this.karate = karate;
         // Handed in, so not ours to close — the same rule closeDriver() applies to an inherited
@@ -673,6 +679,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             // on the resolved type). Blindly parsing it as a feature silently returned an
             // empty result, dropping the helper's functions.
             if ("js".equals(calledResource.getExtension())) {
+                addScriptText(calledResource);
                 Object jsTarget = evalProgram(calledResource);
                 if (jsTarget instanceof JavaCallable fn) {
                     return arg == null ? fn.call(null) : fn.call(null, arg);
@@ -849,7 +856,8 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         String tagSelector = parsed.tagSelector();
 
         // Read the file using the engine (which has access to the read function)
-        Object content = karate.engine.eval("read('" + filePath.replace("'", "\\'") + "')");
+        // the path is a value, a backslash in it as much as a quote
+        Object content = karate.engine.eval("read('" + filePath.replace("\\", "\\\\").replace("'", "\\'") + "')");
 
         if (content instanceof Feature) {
             // Feature file - execute it
@@ -1537,8 +1545,24 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
     }
 
     private Object evalAuthored(Resource resource) {
+        return karate.engine.eval(parseAuthored(resource));
+    }
+
+    private Node parseAuthored(Resource resource) {
         Suite suite = authoredCache();
-        return suite == null ? karate.engine.eval(resource) : karate.engine.eval(suite.program(karate.engine, resource));
+        return suite == null ? karate.engine.parseProgram(resource) : suite.program(karate.engine, resource);
+    }
+
+    /**
+     * What {@link #evalAuthored(String)}, or {@link #evalDocString} when {@code docStringStep} is
+     * not null, would evaluate: for a caller that reads the parsed form as well. See {@link #eval(Node)}.
+     */
+    Node parseAuthored(String expression, io.karatelabs.gherkin.Step docStringStep) {
+        return parseAuthored(docStringStep == null ? Resource.text(expression) : docStringResource(expression, docStringStep));
+    }
+
+    Object eval(Node program) {
+        return karate.engine.eval(program);
     }
 
     /** The Suite whose parse cache takes author text now, or null: no Suite, or the text is built at run time. */
@@ -1679,6 +1703,10 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
      * Uses the docstring's actual content start line for precise line mapping.
      */
     public Object evalDocString(String expression, io.karatelabs.gherkin.Step step) {
+        return evalAuthored(docStringResource(expression, step));
+    }
+
+    private static Resource docStringResource(String expression, io.karatelabs.gherkin.Step step) {
         io.karatelabs.common.Resource featureResource = step.getFeature().getResource();
         int lineOffset = step.getDocStringLine();
         if (lineOffset < 0) {
@@ -1686,8 +1714,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             lineOffset = step.getLine(); // 1-indexed, but +1 for """ line makes it 0-indexed equivalent
         }
         String text = alignToSourceLines(expression, featureResource, step.getDocStringLine());
-        io.karatelabs.common.Resource embedded = io.karatelabs.common.Resource.embedded(text, featureResource, lineOffset);
-        return evalAuthored(embedded);
+        return io.karatelabs.common.Resource.embedded(text, featureResource, lineOffset);
     }
 
     /**
@@ -1941,27 +1968,60 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
      * produced - runs in a fresh engine where it reaches neither the mock's variables nor
      * {@code karate}. The request-derived marks above cannot carry this decision: a transformation
      * of request text ({@code request.x.trim()}) is a new string with no provenance.
+     *
+     * <p>Any other scenario applies the same rule to the text of the whole run, since its expected
+     * value may be a response or hold a part of one: see {@link #markerPolicy(Object)}.</p>
      */
     public MarkerPolicy markerPolicy() {
-        return isMock() && !requestExpressionsEnabled ? markerPolicy : null;
+        return markerPolicy(null);
     }
 
     /**
-     * Whether an embedded expression found in a value the scenario's JS produced may run: the same
-     * rule as {@link #markerPolicy}, since request text reshaped by JS ({@code 'Hi ' + request.name})
-     * carries no request-derived mark.
+     * {@link #markerPolicy()} for a match step. Outside a mock a marker runs in this scenario's
+     * engine when it is a string of {@code written}, the literal the step wrote as its expected
+     * side (as parsed: a quoted string loses its escapes), or is verbatim in the {@link AuthorText}
+     * of the run. A literal in text built at run time is not one a step wrote.
+     *
+     * @param written a parsed JSON or XML literal, the set of strings a JS literal wrote, or null
      */
-    public boolean embeddedTrusted(String token) {
-        MarkerPolicy policy = markerPolicy();
-        return policy == null || policy.trusted(token);
+    MarkerPolicy markerPolicy(Object written) {
+        if (isMock()) {
+            return requestExpressionsEnabled ? null : markerPolicy;
+        }
+        return written == null || runtimeText > 0 ? authoredMarkers : new AuthoredMarkers(written);
     }
 
-    /** Text a mock {@code read()} from a file is the author's, as the feature's own text is. */
-    public void addAuthorText(String text) {
-        // a mock's runtime outlives requests that re-read the same file - append each text once
-        if (isMock() && authorTextsAdded.add(text)) {
+    /**
+     * Whether an embedded expression found in a value a mock's JS produced may run: the same
+     * rule as the mock's {@link #markerPolicy}, since request text reshaped by JS
+     * ({@code 'Hi ' + request.name}) carries no request-derived mark.
+     */
+    public boolean embeddedTrusted(String token) {
+        return !isMock() || requestExpressionsEnabled || markerPolicy.trusted(token);
+    }
+
+    /** Text {@code read()} from {@code resource} is the author's, as the feature's own text is: unless the run wrote the file. */
+    void addAuthorText(Resource resource, String text) {
+        if (authorTexts.isWritten(resource)) {
+            return;
+        }
+        if (!isMock()) {
+            authorTexts.add(text);
+        } else if (authorTextsAdded.add(text)) {
+            // a mock's runtime outlives requests that re-read the same file - append each text once
             authorText().append('\n').append(text);
         }
+    }
+
+    /** A JS file that is evaluated is the author's text too. Not for a mock, whose own text is its feature and what it reads as data. */
+    void addScriptText(Resource resource) {
+        if (!isMock() && !authorTexts.isWritten(resource)) {
+            authorTexts.addScript(resource.getText());
+        }
+    }
+
+    AuthorText getAuthorTexts() {
+        return authorTexts;
     }
 
     private StringBuilder authorText() {
@@ -1984,8 +2044,49 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
         }
     };
 
+    private final class AuthoredMarkers implements MarkerPolicy {
+
+        private final Object written;
+        private Set<String> strings;
+
+        AuthoredMarkers(Object written) {
+            this.written = written;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public boolean trusted(String marker) {
+            if (authorTexts.holds(marker)) {
+                return true;
+            }
+            if (written == null) {
+                return false;
+            }
+            if (strings == null) {
+                strings = written instanceof Set<?> set ? (Set<String>) set
+                        : written instanceof org.w3c.dom.Node node ? StepExecutor.xmlLiteralStrings(node)
+                        : StepExecutor.literalStrings(written, new java.util.HashSet<>());
+            }
+            return strings.contains(marker);
+        }
+
+        @Override
+        public boolean trustedAs(String marker, String writtenAs) {
+            return trusted(marker) || trusted(writtenAs);
+        }
+
+        @Override
+        public RuntimeException untrustedFailure(RuntimeException e) {
+            return new RuntimeException(e.getMessage() + " - this match marker is not in the test's own text, so it sees"
+                    + " no variables: write it in the step, or in a file loaded by read()", e);
+        }
+
+    }
+
+    private final MarkerPolicy authoredMarkers = new AuthoredMarkers(null);
+
     // a line whose first character is '#' is a comment unless inside a doc string, as the lexer reads it
-    private static String withoutComments(String text) {
+    static String withoutComments(String text) {
         StringBuilder sb = new StringBuilder();
         boolean docString = false;
         for (String line : text.split("\n")) {
@@ -2148,6 +2249,7 @@ public class ScenarioRuntime implements Callable<ScenarioResult>, KarateJsContex
             return false; // in-memory resource: nothing to reload from disk
         }
         Feature reloaded = Feature.read(Resource.from(resource.getPath()));
+        authorTexts.addFeature(reloaded.getResource());
         for (Step oldStep : steps) {
             Step newStep = reloaded.findStepByLine(oldStep.getLine());
             if (newStep == null) {

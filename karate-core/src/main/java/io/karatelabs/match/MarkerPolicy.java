@@ -34,6 +34,14 @@ public interface MarkerPolicy {
 
     boolean trusted(String marker);
 
+    /**
+     * {@link #trusted} for a marker the engine cut out of a longer one, {@code writtenAs}: the
+     * {@code #? _ > 0} it makes of {@code #[]? _ > 0} is in no text as it is.
+     */
+    default boolean trustedAs(String marker, String writtenAs) {
+        return trusted(marker);
+    }
+
     /** Wraps a failure thrown by a marker the policy sent to the fresh engine. */
     default RuntimeException untrustedFailure(RuntimeException e) {
         return e;

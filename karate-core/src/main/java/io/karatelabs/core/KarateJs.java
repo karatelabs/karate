@@ -200,6 +200,10 @@ public class KarateJs extends KarateJsBase implements PerfContext {
 
     /** Evaluates a .js file, through the Suite's parse cache when there is a Suite. */
     private Object evalFile(Resource resource) {
+        ScenarioRuntime rt = getRuntime();
+        if (rt != null) {
+            rt.addScriptText(resource);
+        }
         Suite suite = getSuite();
         return suite == null ? engine.eval(resource) : engine.eval(suite.program(engine, resource));
     }
@@ -243,19 +247,21 @@ public class KarateJs extends KarateJsBase implements PerfContext {
                 return provider.read(resource, fragment);
             }
             return switch (resource.getExtension()) {
-                case "json" -> JSONValue.parseKeepingOrder(authorText(resource.getText()));
+                case "json" -> resolveFile(resource, JSONValue.parseKeepingOrder(authorText(resource, resource.getText())));
                 case "js" -> evalFile(resource);
                 case "feature" -> {
                     Feature feature = Feature.read(resource);
                     yield tagSelector != null ? new FeatureCall(feature, tagSelector) : feature;
                 }
                 case "xml" -> {
-                    Document doc = getConfig().toXmlDoc(authorText(resource.getText()));
-                    processXmlEmbeddedExpressions(doc);
+                    Document doc = getConfig().toXmlDoc(authorText(resource, resource.getText()));
+                    if (!isWritten(resource)) {
+                        processXmlEmbeddedExpressions(doc);
+                    }
                     yield doc;
                 }
-                case "csv" -> DataUtils.fromCsv(authorText(resource.getText()));
-                case "yml", "yaml" -> DataUtils.fromYaml(authorText(resource.getText()));
+                case "csv" -> resolveFile(resource, DataUtils.fromCsv(authorText(resource, resource.getText())));
+                case "yml", "yaml" -> resolveFile(resource, DataUtils.fromYaml(authorText(resource, resource.getText())));
                 // Binary file types - return raw bytes (V1 compatibility)
                 case "pdf", "png", "jpg", "jpeg", "gif", "ico", "mp4", "bin", "zip", "gz", "tar",
                      "xlsx", "xls", "docx", "doc", "pptx", "ppt" -> FileUtils.toBytes(resource.getStream());
@@ -264,7 +270,7 @@ public class KarateJs extends KarateJsBase implements PerfContext {
                     // files not on the extension list above return bytes instead of
                     // being silently corrupted by a lossy text decode
                     byte[] bytes = FileUtils.toBytes(resource.getStream());
-                    yield hasBinaryMagic(bytes) ? bytes : authorText(FileUtils.toString(bytes));
+                    yield hasBinaryMagic(bytes) ? bytes : authorText(resource, FileUtils.toString(bytes));
                 }
             };
         };
@@ -463,17 +469,36 @@ public class KarateJs extends KarateJsBase implements PerfContext {
                 throw new RuntimeException("read() needs at least one argument");
             }
             Resource resource = root.resolve(args[0] + "");
-            return authorText(resource.getText());
+            return authorText(resource, resource.getText());
         };
     }
 
-    // what a mock reads from a file is the author's text, so an embedded expression in it may run
-    private String authorText(String text) {
+    // what is read from a file is the author's text, so an embedded expression or a marker in it may run
+    private String authorText(Resource resource, String text) {
         ScenarioRuntime rt = getRuntime();
         if (rt != null) {
-            rt.addAuthorText(text);
+            rt.addAuthorText(resource, text);
         }
         return text;
+    }
+
+    private boolean isWritten(Resource resource) {
+        ScenarioRuntime rt = getRuntime();
+        return rt != null && rt.getAuthorTexts().isWritten(resource);
+    }
+
+    /** What a JSON, YAML or CSV file holds is a template, resolved here as v1 did: see StepExecutor.resolveFile. */
+    private Object resolveFile(Resource resource, Object value) {
+        ScenarioRuntime rt = getRuntime();
+        if (rt == null || rt.getExecutor() == null || isWritten(resource)) {
+            return value;
+        }
+        // an escape may spell the # or the ( that the text does not show
+        String text = resource.getText();
+        if (!text.contains("#(") && text.indexOf('\\') == -1) {
+            return value;
+        }
+        return rt.getExecutor().resolveFile(value);
     }
 
     // The scenario live on this thread, unless this bridge serves a mock: a mock answers on the
@@ -1309,7 +1334,14 @@ public class KarateJs extends KarateJsBase implements PerfContext {
 
             // Write to file
             try {
+                ScenarioRuntime rt = getRuntime();
+                if (rt != null) {
+                    rt.getAuthorTexts().wrote(file.toPath());
+                }
                 Files.write(file.toPath(), bytes);
+                if (rt != null) {
+                    rt.getAuthorTexts().wrote(file.toPath()); // where a link it was written through led
+                }
                 logger.debug("wrote {} bytes to: {}", bytes.length, file.getAbsolutePath());
                 return file;
             } catch (Exception e) {

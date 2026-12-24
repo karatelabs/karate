@@ -181,6 +181,7 @@ public class Suite {
     private boolean cancelPublishing;
     private final CountDownLatch cancelLatch = new CountDownLatch(1);
     private final Set<ScenarioRuntime> liveRuntimes = ConcurrentHashMap.newKeySet();
+    private final AuthorText authorText;
 
     // the IDE event profile's sequence: assigned and delivered under one lock, so the number is the delivery order;
     // an event fired from inside a listener (a cancel) queues until the current one has reached every listener
@@ -295,6 +296,7 @@ public class Suite {
         this.outputDir = builder.getOutputDir() != null
                 ? builder.getOutputDir()
                 : Path.of(FileUtils.getBuildDir(), "karate-reports");
+        this.authorText = new AuthorText(outputDir);
         this.outputHtmlReport = builder.isOutputHtmlReport();
         this.outputJsonLines = builder.isOutputJsonLines();
         this.outputJunitXml = builder.isOutputJunitXml();
@@ -578,7 +580,14 @@ public class Suite {
      * The parsed {@link ConfigScript} for one of this Suite's config resources, parsed on first ask.
      */
     ConfigScript configScript(Resource resource) {
-        return configScripts.computeIfAbsent(resource, ConfigScript::new);
+        return configScripts.computeIfAbsent(resource, r -> {
+            authorText.addScript(r.getText());
+            return new ConfigScript(r);
+        });
+    }
+
+    AuthorText getAuthorText() {
+        return authorText;
     }
 
     /**

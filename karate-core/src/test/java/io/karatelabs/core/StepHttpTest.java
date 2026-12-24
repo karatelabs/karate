@@ -1873,22 +1873,20 @@ class StepHttpTest {
     }
 
     @Test
-    void testRequestVariableEmbeddedResolvedAtMethodWithoutMutatingSource() {
-        // an embedded expression carried by the live body is resolved when the request is
-        // sent, onto a copy: the variable keeps its placeholder for the next request
+    void testRequestVariableStringIsSentAsItIs() {
+        // a string the live body carries is data, not a template: it is sent as it is, with
+        // whatever was set on the body before the request was built
         ScenarioRuntime sr = run(echoBody(), """
             * url 'http://test'
             * def form = { a: 1 }
             * form.b = '#(who)'
             * def who = 'first'
             * request form
-            * def who = 'second'
+            * set form.a = 2
             * method post
-            * match response == { a: 1, b: 'second' }
-            * assert form.b == '#(who)'
-            * request form
-            * method post
-            * match response == { a: 1, b: 'second' }
+            * match response.a == 2
+            * assert response.b == '#' + '(who)'
+            * assert form.b == '#' + '(who)'
             """);
         assertPassed(sr);
     }
@@ -1958,15 +1956,13 @@ class StepHttpTest {
         ScenarioRuntime sr = run(echoBody(), """
             * url 'http://test'
             * def who = 'Alice'
-            * def form = { a: 1 }
-            * form.name = '#(who)'
+            * def form = { a: 1, name: '#(who)' }
             * request form
             * def res = karate.http().post({ b: 1 })
             * match res.body == { b: 1 }
             * set form.a = 2
             * method post
             * match response == { a: 2, name: 'Alice' }
-            * assert form.name == '#' + '(who)'
             """);
         assertPassed(sr);
     }
@@ -1990,8 +1986,8 @@ class StepHttpTest {
     }
 
     @Test
-    void testRequestVariableRetrySendsOneResolvedBody() {
-        // every retry attempt sends the body resolved once: a placeholder is not re-evaluated
+    void testRequestVariableRetrySendsOneBody() {
+        // every retry attempt sends the body as the first one took it
         List<String> seen = new ArrayList<>();
         InMemoryHttpClient client = new InMemoryHttpClient(req -> {
             seen.add(req.getBodyString());
@@ -2000,8 +1996,7 @@ class StepHttpTest {
         ScenarioRuntime sr = run(client, """
             * url 'http://test'
             * configure retry = { count: 3, interval: 0 }
-            * def form = { a: 1 }
-            * form.id = '#(karate.uuid())'
+            * def form = { a: 1, id: '#(karate.uuid())' }
             * request form
             * retry until responseStatus == 200
             * method post
@@ -2306,14 +2301,13 @@ class StepHttpTest {
     }
 
     @Test
-    void testRequestVariableHeadersFunctionSeesResolvedBody() {
+    void testRequestVariableHeadersFunctionSeesLiveBody() {
         // a configured headers function builds the request: it must see the live body as sent
         InMemoryHttpClient client = new InMemoryHttpClient(req -> json(req.getHeader("X-Body")));
         ScenarioRuntime sr = run(client, """
             * url 'http://test'
-            * def form = { a: 1 }
-            * form.b = '#(who)'
             * def who = 'resolved'
+            * def form = { a: 1, b: '#(who)' }
             * configure headers = function(req){ return { 'X-Body': req.bodyString } }
             * request form
             * set form.a = 2
