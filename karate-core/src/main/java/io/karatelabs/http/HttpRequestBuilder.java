@@ -107,11 +107,14 @@ public class HttpRequestBuilder implements SimpleObject {
         hrb.url = url;
         hrb.method = method;
         hrb.paths = paths;
-        hrb.params = params;
-        hrb.headers = headers;
+        if (params != null) {
+            hrb.params = new LinkedHashMap<>();
+            params.forEach((name, values) -> hrb.params.put(name, new ArrayList<>(values)));
+        }
+        hrb.headers = headers == null ? null : new LinkedHashMap<>(headers);
         hrb.multiPart = multiPart;
         hrb.body = body;
-        hrb.cookies = cookies;
+        hrb.cookies = cookies == null ? null : new HashSet<>(cookies);
         hrb.charset = charset;
         hrb.authHandler = authHandler;
         hrb.retryUntil = retryUntil;

@@ -2534,48 +2534,10 @@ public class StepExecutor {
         // into the URL (HttpRequestBuilder.buildInternal).
         http().method(method);
 
-        // Apply cookies from the cookie jar (V1 compatibility: auto-send responseCookies)
-        // Use the full cookie map to preserve the wrap flag from Set-Cookie parsing
-        if (config.isCookieJarEnabled()) {
-            for (Map<String, Object> cookie : runtime.getCookieJar().values()) {
-                http().cookie(cookie);
-            }
-        }
-
-        // Apply configured cookies before invoking request - may be a Map or a JsCallable
-        Object configCookies = config.getCookies();
-        if (configCookies instanceof JavaCallable cookiesFn) {
-            // Call function to get cookies dynamically
-            Object result = cookiesFn.call(null);
-            if (result instanceof Map<?, ?> cookieMap) {
-                applyCookiesFromMap(cookieMap);
-            }
-        } else if (configCookies instanceof Map<?, ?> cookieMap) {
-            applyCookiesFromMap((Map<?, ?>) resolveLive(cookieMap));
-        }
-
-        // Apply configured headers - may be a Map or a JsCallable
-        Object configHeaders = config.getHeaders();
-        if (configHeaders instanceof JavaCallable headersFn) {
-            // Build request first so function can access current state (for signing etc.)
-            HttpRequest request = http().build();
-            Object result = headersFn.call(null, request);
-            if (result instanceof Map<?, ?> headersMap) {
-                http().headers((Map<String, Object>) headersMap);
-            }
-        } else if (configHeaders instanceof Map<?, ?> headersMap) {
-            http().headers((Map<String, Object>) resolveLive(headersMap));
-        }
-        if (soap12) {
-            // SOAP 1.2 carries the action in the Content-Type, whichever source set the header
-            http().removeHeader("SOAPAction");
-        }
-
-        // Apply configured auth handler
-        AuthHandler authHandler = buildAuthHandler(config);
-        if (authHandler != null) {
-            http().auth(authHandler);
-        }
+        // what the steps set, which every retry starts from
+        String retryUntil = http().getRetryUntil();
+        HttpRequestBuilder steps = retryUntil == null ? null : http().copy();
+        applyConfigure(config, soap12);
 
         // Get perf event name before request (if in perf mode)
         String perfEventName = null;
@@ -2589,11 +2551,10 @@ public class StepExecutor {
         }
 
         // Check for retry condition
-        String retryUntil = http().getRetryUntil();
         HttpResponse response;
         if (retryUntil != null) {
             // Retry logic handles its own HTTP events per attempt
-            response = executeMethodWithRetry(method, retryUntil, config);
+            response = executeMethodWithRetry(method, retryUntil, config, steps, soap12);
         } else {
             // One build serves the perf event name, the HTTP_ENTER event and the call
             if (request == null) {
@@ -2654,6 +2615,53 @@ public class StepExecutor {
         }
     }
 
+    /** Adds to the request what {@code configure} holds now: stored cookies, cookies, headers and auth. */
+    @SuppressWarnings("unchecked")
+    private void applyConfigure(KarateConfig config, boolean soap12) {
+        // Apply cookies from the cookie jar (V1 compatibility: auto-send responseCookies)
+        // Use the full cookie map to preserve the wrap flag from Set-Cookie parsing
+        if (config.isCookieJarEnabled()) {
+            for (Map<String, Object> cookie : runtime.getCookieJar().values()) {
+                http().cookie(cookie);
+            }
+        }
+
+        // Apply configured cookies before invoking request - may be a Map or a JsCallable
+        Object configCookies = config.getCookies();
+        if (configCookies instanceof JavaCallable cookiesFn) {
+            // Call function to get cookies dynamically
+            Object result = cookiesFn.call(null);
+            if (result instanceof Map<?, ?> cookieMap) {
+                applyCookiesFromMap(cookieMap);
+            }
+        } else if (configCookies instanceof Map<?, ?> cookieMap) {
+            applyCookiesFromMap((Map<?, ?>) resolveLive(cookieMap));
+        }
+
+        // Apply configured headers - may be a Map or a JsCallable
+        Object configHeaders = config.getHeaders();
+        if (configHeaders instanceof JavaCallable headersFn) {
+            // Build request first so function can access current state (for signing etc.)
+            HttpRequest request = http().build();
+            Object result = headersFn.call(null, request);
+            if (result instanceof Map<?, ?> headersMap) {
+                http().headers((Map<String, Object>) headersMap);
+            }
+        } else if (configHeaders instanceof Map<?, ?> headersMap) {
+            http().headers((Map<String, Object>) resolveLive(headersMap));
+        }
+        if (soap12) {
+            // SOAP 1.2 carries the action in the Content-Type, whichever source set the header
+            http().removeHeader("SOAPAction");
+        }
+
+        // Apply configured auth handler
+        AuthHandler authHandler = buildAuthHandler(config);
+        if (authHandler != null) {
+            http().auth(authHandler);
+        }
+    }
+
     private void setResponseVariables(HttpResponse response) {
         // read before the conversion: after it, every read writes the converted body back to look for a change
         byte[] responseBytes = response.getBodyBytes();
@@ -2688,7 +2696,8 @@ public class StepExecutor {
         runtime.setHiddenVariable("responseType", responseType);
     }
 
-    private HttpResponse executeMethodWithRetry(String method, String retryUntil, KarateConfig config) {
+    private HttpResponse executeMethodWithRetry(String method, String retryUntil, KarateConfig config,
+                                                HttpRequestBuilder steps, boolean soap12) {
         int maxRetries = config.getRetryCount();
         int sleepInterval = config.getRetryInterval();
         int retryCount = 0;
@@ -2712,10 +2721,9 @@ public class StepExecutor {
                         throw new RuntimeException("retry interrupted", e);
                     }
                 }
+                http().restoreFrom(steps.copy());
+                applyConfigure(config, soap12);
             }
-
-            // Make a copy of the request builder to preserve state for retry
-            HttpRequestBuilder httpCopy = http().copy();
 
             // One build per attempt serves the HTTP_ENTER event and the call (method already set in doMethod)
             HttpRequest request = http().build();
@@ -2736,7 +2744,6 @@ public class StepExecutor {
                         throw e;
                     }
                     logger.warn("http call failed: {}", e.getMessage());
-                    http().restoreFrom(httpCopy);
                     retryCount++;
                     continue;
                 }
@@ -2775,9 +2782,6 @@ public class StepExecutor {
             } else {
                 logger.debug("retry condition not satisfied: {}", retryUntil);
             }
-
-            // Restore request state for next retry (http().send() resets it)
-            http().restoreFrom(httpCopy);
 
             retryCount++;
         }
