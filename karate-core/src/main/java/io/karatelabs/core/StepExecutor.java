@@ -717,7 +717,7 @@ public class StepExecutor {
             // fail `isPureJsonPath` and continue to route through the JS engine below.
             // The v2-idiomatic alternative is a single `def` with an object literal;
             // `set` is retained for v1 migration and XML xpath updates.
-            if (StepUtils.isPureJsonPath(leftPart)) {
+            if (StepUtils.isPureJsonPath(leftPart) || StepUtils.isVarAndDollarPath(leftPart)) {
                 StepUtils.VarAndPath vp = StepUtils.splitVarAndJsonPath(leftPart);
                 Object target = runtime.getVariable(vp.var);
                 if (target instanceof Map || target instanceof List) {
@@ -742,135 +742,76 @@ public class StepExecutor {
         runtime.evalAuthored(text);
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Each cell is one {@code set}: the path of the step, the array index of the column if the
+     * table has any, then the path of the row. The variable is created if it does not exist.
+     */
     private void executeSetWithTable(String varExpr, Table table) {
-        List<String> headers = new ArrayList<>(table.getKeys());
-        List<List<String>> rows = table.getRows();
-
-        // Determine the target variable and optional base path
-        // varExpr could be: "cat", "cat.kitten", "cat $.kitten", "search /xpath"
-        String varName;
-        String basePath = null;
-        int spaceIdx = varExpr.indexOf(' ');
-        int dotIdx = varExpr.indexOf('.');
-        if (spaceIdx > 0) {
-            varName = varExpr.substring(0, spaceIdx);
-            basePath = varExpr.substring(spaceIdx + 1).trim();
-        } else if (dotIdx > 0) {
-            varName = varExpr.substring(0, dotIdx);
-            basePath = varExpr.substring(dotIdx + 1);
-        } else {
-            varName = varExpr;
-        }
-
-        // Check if this is XML XPath-based table set (basePath starts with /)
-        // e.g., * set search /acc:getAccountByPhoneNumber
-        //       | path | value |
-        //       | acc:phoneNumber | 1234 |
-        if (basePath != null && basePath.startsWith("/")) {
-            executeSetXmlWithTable(varName, basePath, table);
+        // e.g. * set search /acc:getAccountByPhoneNumber
+        int xpathIdx = varExpr.indexOf(" /");
+        if (xpathIdx > 0) {
+            executeSetXmlWithTable(varExpr.substring(0, xpathIdx).trim(), varExpr.substring(xpathIdx + 1).trim(), table);
             return;
         }
 
-        // Check if headers indicate array construction (column headers are numbers or "path"/"value")
-        boolean isPathValueFormat = headers.contains("path") && headers.contains("value");
-        boolean isArrayFormat = !isPathValueFormat && headers.size() > 1;
+        List<String> headers = new ArrayList<>(table.getKeys());
+        int pathIdx = Math.max(0, headers.indexOf("path")); // default to the first column
+        Map<Integer, String> suffixes = setColumnSuffixes(headers, pathIdx);
 
-        Object target = runtime.getVariable(varName);
+        // "cat", "cat.kitten" or "cat $.kitten"
+        StepUtils.VarAndPath vp = StepUtils.splitVarAndJsonPath(varExpr);
+        boolean forArray = suffixes.values().stream().anyMatch(suffix -> StepUtils.isArrayRoot(vp.path + suffix));
+        Object target = runtime.getVariable(vp.var);
         if (target == null) {
-            target = isArrayFormat ? new ArrayList<>() : new LinkedHashMap<>();
-            runtime.setVariable(varName, target);
+            target = forArray ? new ArrayList<>() : new LinkedHashMap<>();
+            runtime.setVariable(vp.var, target);
         }
-
-        // Navigate to base path if specified
-        if (basePath != null && target instanceof Map) {
-            String cleanPath = basePath.startsWith("$.") ? basePath.substring(2) : basePath;
-            Object nested = StepUtils.getOrCreatePath((Map<String, Object>) target, cleanPath);
-            target = nested;
+        if (forArray ? !(target instanceof List) : !Json.isMapOrList(target)) {
+            throw new RuntimeException("cannot set via table, variable is not a JSON "
+                    + (forArray ? "array: " : "object or array: ") + vp.var);
         }
+        Json json = Json.of(target);
 
-        if (isPathValueFormat) {
-            // path | value format - skip header row (index 0)
-            int pathIdx = headers.indexOf("path");
-            int valueIdx = headers.indexOf("value");
-            for (int i = 1; i < rows.size(); i++) {
-                List<String> row = rows.get(i);
-                String path = row.get(pathIdx);
-                // Handle bounds - value column might not exist if row is shorter
-                String valueExpr = valueIdx < row.size() ? row.get(valueIdx) : "";
-                if (valueExpr == null || valueExpr.isEmpty()) continue;
+        List<List<String>> rows = table.getRows();
+        for (List<String> row : rows.subList(1, rows.size())) { // the first is the header
+            String rowPath = row.get(pathIdx);
+            String separator = rowPath.startsWith("[") ? "" : ".";
+            suffixes.forEach((col, suffix) -> {
+                // a row can be shorter than the header, and a blank cell is skipped
+                String valueExpr = col < row.size() ? row.get(col) : null;
+                if (valueExpr == null || valueExpr.isEmpty()) return;
                 // V1 behavior: (expr) with parens means "keep this value even if null"
                 boolean keepNull = valueExpr.startsWith("(") && valueExpr.endsWith(")");
                 Object value = runtime.evalAuthored(wrapJsonLikeExpression(valueExpr));
                 if (value != null || keepNull) {
-                    StepUtils.setValueAtPath(target, path, value);
+                    json.set(vp.path + suffix + separator + rowPath, value);
                 }
-            }
-        } else if (isArrayFormat) {
-            // Column headers are array indices or just positional
-            // path | 0 | 1 | 2 format
-            int pathIdx = headers.indexOf("path");
-            if (pathIdx < 0) pathIdx = 0; // first column is path
-
-            List<Object> resultList;
-            if (target instanceof List) {
-                resultList = (List<Object>) target;
-            } else {
-                resultList = new ArrayList<>();
-                runtime.setVariable(varName, resultList);
-            }
-
-            // Ensure list has enough elements
-            int maxIdx = 0;
-            for (int i = 0; i < headers.size(); i++) {
-                if (i == pathIdx) continue;
-                try {
-                    int idx = Integer.parseInt(headers.get(i));
-                    maxIdx = Math.max(maxIdx, idx + 1);
-                } catch (NumberFormatException e) {
-                    maxIdx = Math.max(maxIdx, i);
-                }
-            }
-            while (resultList.size() < maxIdx) {
-                resultList.add(new LinkedHashMap<>());
-            }
-
-            // Fill in values - skip header row (index 0)
-            for (int rowIdx = 1; rowIdx < rows.size(); rowIdx++) {
-                List<String> row = rows.get(rowIdx);
-                String path = row.get(pathIdx);
-                for (int i = 0; i < headers.size(); i++) {
-                    if (i == pathIdx) continue;
-                    // Check bounds - rows may have fewer cells than headers if trailing cells are empty
-                    if (i >= row.size()) continue;
-                    String valueExpr = row.get(i);
-                    if (valueExpr == null || valueExpr.isEmpty()) continue;
-
-                    int targetIdx;
-                    try {
-                        targetIdx = Integer.parseInt(headers.get(i));
-                    } catch (NumberFormatException e) {
-                        targetIdx = i - (pathIdx < i ? 1 : 0);
-                    }
-
-                    while (resultList.size() <= targetIdx) {
-                        resultList.add(new LinkedHashMap<>());
-                    }
-
-                    // V1 behavior: (expr) with parens means "keep this value even if null"
-                    boolean keepNull = valueExpr.startsWith("(") && valueExpr.endsWith(")");
-                    Object value = runtime.evalAuthored(wrapJsonLikeExpression(valueExpr));
-                    if (value != null || keepNull) {
-                        Object element = resultList.get(targetIdx);
-                        if (element == null) {
-                            element = new LinkedHashMap<>();
-                            resultList.set(targetIdx, element);
-                        }
-                        StepUtils.setValueAtPath(element, path, value);
-                    }
-                }
-            }
+            });
         }
+    }
+
+    /**
+     * The columns of a {@code set} table that hold values, each with what it adds to the path:
+     * nothing for a "value" column (any other column is then ignored) or for the only one there
+     * is, else an array index, which is the heading if that is a number or else the position.
+     */
+    private static Map<Integer, String> setColumnSuffixes(List<String> headers, int pathIdx) {
+        int valueIdx = headers.indexOf("value");
+        if (valueIdx >= 0 && valueIdx != pathIdx) {
+            return Map.of(valueIdx, "");
+        }
+        Map<Integer, String> suffixes = new LinkedHashMap<>();
+        for (int i = 0; i < headers.size(); i++) {
+            if (i == pathIdx) continue;
+            String suffix;
+            try {
+                suffix = "[" + Integer.parseInt(headers.get(i)) + "]";
+            } catch (NumberFormatException e) {
+                suffix = headers.size() > 2 ? "[" + suffixes.size() + "]" : "";
+            }
+            suffixes.put(i, suffix);
+        }
+        return suffixes;
     }
 
     /**

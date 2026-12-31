@@ -303,4 +303,84 @@ class StepTableTest {
         assertPassed(sr);
     }
 
+    @Test
+    void testSetViaTableWithArrayBelowObject() {
+        ScenarioRuntime sr = run("""
+            * set order
+            | path                 | value  |
+            | customer.name        | 'Jean' |
+            | cart.lines[0].sku    | 'A1'   |
+            | cart.lines[1].sku    | 'B2'   |
+            | cart.lines[1].tags[] | 'x'    |
+            | cart.lines[1].tags[] | 'y'    |
+            | cart['hy-phen'].a    | 1      |
+            | ['top-level']        | 2      |
+            * match order == { customer: { name: 'Jean' }, cart: { lines: [{ sku: 'A1' }, { sku: 'B2', tags: ['x', 'y'] }], 'hy-phen': { a: 1 } }, 'top-level': 2 }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetViaTableWithOneColumnNotCalledValue() {
+        ScenarioRuntime sr = run("""
+            * set foo
+            | path | data  |
+            | bar  | 'baz' |
+            * match foo == { bar: 'baz' }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetArrayViaTableBelowPath() {
+        ScenarioRuntime sr = run("""
+            * def foo = { a: 1 }
+            * set foo.items
+            | path | 0     | 1     |
+            | bar  | 'baz' | 'ban' |
+            * match foo == { a: 1, items: [{ bar: 'baz' }, { bar: 'ban' }] }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetViaTableOnArrayElement() {
+        ScenarioRuntime sr = run("""
+            * set foo[0].a
+            | path | value |
+            | b    | 1     |
+            * match foo == [{ a: { b: 1 } }]
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetArrayViaTableSkippedIndexIsNull() {
+        ScenarioRuntime sr = run("""
+            * set foo
+            | path | 1     |
+            | bar  | 'baz' |
+            * match foo == [null, { bar: 'baz' }]
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetViaTableOnWrongTypeFails() {
+        ScenarioRuntime sr = run("""
+            * def foo = { a: 1 }
+            * set foo
+            | path | 0     | 1     |
+            | bar  | 'baz' | 'ban' |
+            """);
+        assertFailedWith(sr, "variable is not a JSON array: foo");
+        sr = run("""
+            * def foo = 'text'
+            * set foo
+            | path | value |
+            | bar  | 'baz' |
+            """);
+        assertFailedWith(sr, "variable is not a JSON object or array: foo");
+    }
+
 }

@@ -455,76 +455,6 @@ public class StepUtils {
     }
 
     /**
-     * Navigate to or create a nested path in a map structure.
-     * Creates intermediate maps as needed.
-     */
-    @SuppressWarnings("unchecked")
-    public static Object getOrCreatePath(Map<String, Object> target, String path) {
-        String[] parts = path.split("\\.");
-        Map<String, Object> current = target;
-        for (String part : parts) {
-            Object next = current.get(part);
-            if (next == null) {
-                next = new LinkedHashMap<>();
-                current.put(part, next);
-            }
-            if (next instanceof Map) {
-                current = (Map<String, Object>) next;
-            } else {
-                return next;
-            }
-        }
-        return current;
-    }
-
-    /**
-     * Set a value at a nested path, handling both dot notation and array brackets.
-     */
-    @SuppressWarnings("unchecked")
-    public static void setValueAtPath(Object target, String path, Object value) {
-        if (target instanceof Map) {
-            Map<String, Object> map = (Map<String, Object>) target;
-            if (path.contains("[")) {
-                int bracketIdx = path.indexOf('[');
-                String key = path.substring(0, bracketIdx);
-                int closeIdx = path.indexOf(']');
-                int arrayIdx = Integer.parseInt(path.substring(bracketIdx + 1, closeIdx));
-                String remainder = closeIdx + 1 < path.length() ? path.substring(closeIdx + 1) : "";
-
-                Object arr = map.get(key);
-                if (arr == null) {
-                    arr = new ArrayList<>();
-                    map.put(key, arr);
-                }
-                if (arr instanceof List) {
-                    List<Object> list = (List<Object>) arr;
-                    while (list.size() <= arrayIdx) {
-                        list.add(remainder.isEmpty() ? null : new LinkedHashMap<>());
-                    }
-                    if (remainder.isEmpty()) {
-                        list.set(arrayIdx, value);
-                    } else {
-                        String nextPath = remainder.startsWith(".") ? remainder.substring(1) : remainder;
-                        setValueAtPath(list.get(arrayIdx), nextPath, value);
-                    }
-                }
-            } else if (path.contains(".")) {
-                int dotIdx = path.indexOf('.');
-                String key = path.substring(0, dotIdx);
-                String remainder = path.substring(dotIdx + 1);
-                Object next = map.get(key);
-                if (next == null) {
-                    next = new LinkedHashMap<>();
-                    map.put(key, next);
-                }
-                setValueAtPath(next, remainder, value);
-            } else {
-                map.put(path, value);
-            }
-        }
-    }
-
-    /**
      * Remove a value at a nested path in a map.
      */
     @SuppressWarnings("unchecked")
@@ -659,8 +589,8 @@ public class StepUtils {
      * True if {@code lhs} is a "pure" JSON path expression: an identifier followed by
      * zero or more path segments where every segment is one of
      * {@code .ident}, {@code [int]}, {@code [int:int]}, {@code ['str']}, {@code ["str"]},
-     * {@code [*]}, {@code ..}, {@code [?(...)]}. JS-style dynamic indices (e.g. {@code [i]},
-     * {@code [i+1]}) deliberately fail this check so they continue to route through the
+     * {@code [*]}, {@code ..}, {@code [?(...)]}, or a last {@code []} (append).
+     * JS-style dynamic indices (e.g. {@code [i]}, {@code [i+1]}) deliberately fail this check so they continue to route through the
      * JS engine. Used by `set` / `remove` to route LHS paths through Jayway, which mirrors
      * v1 semantics — most importantly, auto-vivifying intermediate objects when the
      * target path doesn't yet exist.
@@ -723,6 +653,8 @@ public class StepUtils {
                     i++; // consume closing quote
                 } else if (inner == '*') {
                     i++;
+                } else if (inner == ']') {
+                    return i == n - 1; // append, `foo.bar[]`: only as the last segment
                 } else if (inner == '?') {
                     int depth = 1;
                     i++;
@@ -754,6 +686,22 @@ public class StepUtils {
             }
         }
         return hasSegment;
+    }
+
+    private static final Pattern VAR_AND_DOLLAR_PATH = Pattern.compile("[\\p{L}_$][\\p{L}\\p{Nd}_$]*\\s+\\$.*");
+
+    /**
+     * True for a variable, a space and a JsonPath that starts with a dollar: {@code foo $.bar}.
+     */
+    public static boolean isVarAndDollarPath(String lhs) {
+        return VAR_AND_DOLLAR_PATH.matcher(lhs).matches();
+    }
+
+    /**
+     * True if a JsonPath can only start at an array: {@code $[0]}, but not {@code $['key']}.
+     */
+    public static boolean isArrayRoot(String path) {
+        return path.startsWith("$[") && !path.startsWith("$['") && !path.startsWith("$[\"");
     }
 
     public static final class VarAndPath {

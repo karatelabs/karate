@@ -196,4 +196,46 @@ class StepSetRhsTest {
                 """);
         assertPassed(sr);
     }
+
+    @Test
+    void testSetAppendsToArray() {
+        ScenarioRuntime sr = run("""
+            * def foo = { zee: [5] }
+            * set foo.zee[] = 6
+            * set foo.zee[] = { a: '#(foo.zee[0])' }
+            * match foo == { zee: [5, 6, { a: 5 }] }
+            * def bar = [1]
+            * set bar[] = 2
+            * match bar == [1, 2]
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetAppendCreatesArray() {
+        ScenarioRuntime sr = run("""
+            * def foo = {}
+            * set foo.a.zee[] = 6
+            * match foo == { a: { zee: [6] } }
+            """);
+        assertPassed(sr);
+    }
+
+    @Test
+    void testSetVariableAndDollarPath() {
+        ScenarioRuntime sr = run("""
+            * def foo = { a: 1, list: [{ id: 1 }, { id: 2 }] }
+            * set foo $.hey = 'ho'
+            * set foo $.b.c = { d: '#(foo.a)' }
+            * set foo $['hy-phen'] = 2
+            * set foo $.list[] = { id: 3 }
+            * set foo $.list[?(@.id == 2)].name = 'two'
+            * match foo == { a: 1, hey: 'ho', b: { c: { d: 1 } }, 'hy-phen': 2, list: [{ id: 1 }, { id: 2, name: 'two' }, { id: 3 }] }
+            * def bar = [1, 2]
+            * set bar $[0] = 3
+            * match bar == [3, 2]
+            """);
+        assertPassed(sr);
+    }
+
 }
