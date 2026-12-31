@@ -12,3 +12,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # one PR, so one CI build, for the routine updates of a week; a major update has its own.
+    # Gatling is apart: a deprecation in a new version fails the build, and would hold up the rest
+    groups:
+      gatling:
+        patterns:
+          - "io.gatling*"
+      maven-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
