@@ -82,17 +82,17 @@ public class GatlingSmokeSimulation extends Simulation {
                 crudScenario.injectOpen(atOnceUsers(2)),
                 chainScenario.injectOpen(atOnceUsers(2))
         ).protocols(protocol)
-                .assertions(
+                .slos(
                         // All scenarios must succeed (no KO)
-                        global().failedRequests().count().is(0L),
+                        slo.requests().errorCount().is(0),
                         // Feature chaining must actually drive the read: cats-read fetches
                         // GET /cats/{id} using __karate.catId carried over from cats-create.
                         // 2 crud reads + 2 chained reads = 4. A broken __karate round-trip
                         // makes cats-read fail BEFORE its HTTP call (no KO recorded), which a
-                        // failedRequests assertion can't see — so assert the read count directly.
-                        details("GET /cats/{id}").successfulRequests().count().is(4L),
+                        // errorCount SLO can't see — so assert the read count directly.
+                        slo.request("GET /cats/{id}").successCount().is(4),
                         // Full request volume: 4 POST + 4 GET
-                        global().allRequests().count().is(8L)
+                        slo.requests().count().is(8)
                 );
     }
 

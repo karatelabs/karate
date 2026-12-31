@@ -154,24 +154,24 @@ public class GatlingCicdSimulation extends Simulation {
                         atOnceUsers(1)
                 ).protocols(logReplayProtocol)
         ).protocols(protocol)
-        .assertions(
+        .slos(
                 // GET requests should succeed
-                details("GET /cats/{id}").failedRequests().percent().is(0.0),
+                slo.request("GET /cats/{id}").errorRatio().is(0),
                 // POST /cats includes Error Handling scenario - expect at least 1 failure
-                details("POST /cats").failedRequests().count().gte(1L),
+                slo.request("POST /cats").errorCount().gte(1),
                 // Verify we got requests (simulation ran correctly)
-                global().allRequests().count().gte(8L),
+                slo.requests().count().gte(8),
                 // Sub-group aggregation - 2 users x (1 POST + 1 GET) = 2 each
-                details("Grouped-CRUD", "POST /cats").successfulRequests().count().is(2L),
-                details("Grouped-CRUD", "GET /cats/{id}").successfulRequests().count().is(2L),
-                details("Grouped-CRUD", "POST /cats").failedRequests().count().is(0L)
+                slo.request("Grouped-CRUD", "POST /cats").successCount().is(2),
+                slo.request("Grouped-CRUD", "GET /cats/{id}").successCount().is(2),
+                slo.request("Grouped-CRUD", "POST /cats").errorCount().is(0)
         );
     }
 
     /**
      * The Log Replay scenario must have emitted the output of BOTH features: the one that already
      * passed — held on the Gatling Session across the exec() boundary — and the one that failed.
-     * A Gatling assertion can only see request stats, so this is checked against the log.
+     * A Gatling SLO can only see request stats, so this is checked against the log.
      */
     @Override
     public void after() {
