@@ -565,6 +565,15 @@ The Karate HTTP client trusts all certificates and skips hostname verification b
 * configure ssl = { keyStore: 'classpath:client.pfx', keyStorePassword: 'secret', keyStoreType: 'pkcs12' }
 ```
 
+An `https://` proxy uses the same settings as the target: the `trustStore` applies to both, and either may receive the client certificate. To keep them apart, give the proxy its own `ssl`, with the same keys (or `true`, to trust any proxy certificate). Then nothing of `configure ssl` applies to the proxy, and nothing of the proxy's `ssl` applies to the target:
+
+```gherkin
+* configure ssl = { trustAll: false, trustStore: 'classpath:target-ca.p12', trustStorePassword: 'secret', keyStore: 'classpath:client.p12', keyStorePassword: 'secret' }
+* configure proxy = { uri: 'https://proxy.internal:3129', ssl: { trustAll: false, trustStore: 'classpath:proxy-ca.p12', trustStorePassword: 'secret' } }
+```
+
+`ssl: null` is the same as no `ssl`: the proxy shares the settings of the target. The proxy's `ssl` has no effect on an `http://` proxy, or on a client that shares pooled connections.
+
 ---
 
 ## Testing

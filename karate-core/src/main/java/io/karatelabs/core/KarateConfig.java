@@ -119,7 +119,7 @@ public class KarateConfig implements SimpleObject {
     //                      trustStore, trustStorePassword, trustStoreType, trustAll }
     private Map<String, Object> ssl = new HashMap<>();
 
-    // Proxy configuration: { uri, username, password, nonProxyHosts }
+    // Proxy configuration: { uri, username, password, nonProxyHosts, ssl }, where ssl is as above
     private Map<String, Object> proxy = new HashMap<>();
 
     // Auth: { type, username, password, token, accessTokenUrl, clientId, clientSecret, scope, domain, workstation }
@@ -230,10 +230,7 @@ public class KarateConfig implements SimpleObject {
         this.xmlNamespaces = other.xmlNamespaces;
         // Grouped settings (deep copy Maps)
         this.ssl = new HashMap<>(other.ssl);
-        this.proxy = new HashMap<>(other.proxy);
-        if (other.proxy.containsKey("nonProxyHosts") && other.proxy.get("nonProxyHosts") instanceof List<?> list) {
-            this.proxy.put("nonProxyHosts", new ArrayList<>(list));
-        }
+        this.proxy = copyProxy(other.proxy);
         this.auth = new HashMap<>(other.auth);
         this.retry = new HashMap<>(other.retry);
         this.report = new HashMap<>(other.report);
@@ -310,10 +307,7 @@ public class KarateConfig implements SimpleObject {
         // Grouped settings (deep copy Maps)
         if (!before.ssl.equals(after.ssl)) this.ssl = new HashMap<>(after.ssl);
         if (!before.proxy.equals(after.proxy)) {
-            this.proxy = new HashMap<>(after.proxy);
-            if (after.proxy.get("nonProxyHosts") instanceof List<?> list) {
-                this.proxy.put("nonProxyHosts", new ArrayList<>(list));
-            }
+            this.proxy = copyProxy(after.proxy);
         }
         if (!before.auth.equals(after.auth)) this.auth = new HashMap<>(after.auth);
         if (!before.retry.equals(after.retry)) this.retry = new HashMap<>(after.retry);
@@ -542,53 +536,61 @@ public class KarateConfig implements SimpleObject {
     }
 
     private void configureSsl(Object value) {
-        if (value == null) {
+        Map<String, Object> parsed = parseSsl(value);
+        if (value == null || parsed != null) {
             this.ssl.clear();
-            return;
         }
+        if (parsed != null) {
+            this.ssl.putAll(parsed);
+        }
+    }
+
+    /** The settings a {@code configure ssl} value stands for, or null if it is none of a boolean, a string or a map. */
+    private static Map<String, Object> parseSsl(Object value) {
+        Map<String, Object> parsed = new HashMap<>();
         if (value instanceof Boolean b) {
-            this.ssl.clear();
-            this.ssl.put("enabled", b);
-            this.ssl.put("trustAll", true);
-            return;
+            parsed.put("enabled", b);
+            parsed.put("trustAll", true);
+            return parsed;
         }
         if (value instanceof String s) {
-            this.ssl.clear();
-            this.ssl.put("enabled", true);
-            this.ssl.put("algorithm", s);
-            this.ssl.put("trustAll", true);
-            return;
+            parsed.put("enabled", true);
+            parsed.put("algorithm", s);
+            parsed.put("trustAll", true);
+            return parsed;
         }
         if (value instanceof Map<?, ?> map) {
-            this.ssl.clear();
-            this.ssl.put("enabled", true);
-            if (map.containsKey("algorithm")) {
-                this.ssl.put("algorithm", toString(map.get("algorithm")));
+            parsed.put("enabled", true);
+            for (String key : List.of("algorithm", "keyStore", "keyStorePassword", "keyStoreType",
+                    "trustStore", "trustStorePassword", "trustStoreType")) {
+                if (map.containsKey(key)) {
+                    parsed.put(key, toString(map.get(key)));
+                }
             }
-            if (map.containsKey("keyStore")) {
-                this.ssl.put("keyStore", toString(map.get("keyStore")));
-            }
-            if (map.containsKey("keyStorePassword")) {
-                this.ssl.put("keyStorePassword", toString(map.get("keyStorePassword")));
-            }
-            if (map.containsKey("keyStoreType")) {
-                this.ssl.put("keyStoreType", toString(map.get("keyStoreType")));
-            }
-            if (map.containsKey("trustStore")) {
-                this.ssl.put("trustStore", toString(map.get("trustStore")));
-            }
-            if (map.containsKey("trustStorePassword")) {
-                this.ssl.put("trustStorePassword", toString(map.get("trustStorePassword")));
-            }
-            if (map.containsKey("trustStoreType")) {
-                this.ssl.put("trustStoreType", toString(map.get("trustStoreType")));
-            }
-            if (map.containsKey("trustAll")) {
-                this.ssl.put("trustAll", toBoolean(map.get("trustAll")));
-            } else {
-                this.ssl.put("trustAll", true);  // default
-            }
+            parsed.put("trustAll", map.containsKey("trustAll") ? toBoolean(map.get("trustAll")) : true);
+            return parsed;
         }
+        return null;
+    }
+
+    private static Map<String, Object> copyProxy(Map<String, Object> proxy) {
+        Map<String, Object> copy = new HashMap<>(proxy);
+        if (proxy.get("nonProxyHosts") instanceof List<?> list) {
+            copy.put("nonProxyHosts", new ArrayList<>(list));
+        }
+        if (proxy.get("ssl") instanceof Map<?, ?> map) {
+            copy.put("ssl", new HashMap<>(map));
+        }
+        return copy;
+    }
+
+    /** Null only for null. Another value is not ignored: the proxy would be given the target's client certificate instead. */
+    private static Map<String, Object> parseProxySsl(Object value) {
+        Map<String, Object> parsed = parseSsl(value);
+        if (parsed == null && value != null) {
+            throw new RuntimeException("configure 'proxy' has an invalid 'ssl', expected a boolean, a string or a map: " + value);
+        }
+        return parsed;
     }
 
     private void configureProxy(Object value) {
@@ -602,6 +604,7 @@ public class KarateConfig implements SimpleObject {
             return;
         }
         if (value instanceof Map<?, ?> map) {
+            Map<String, Object> proxySsl = parseProxySsl(map.get("ssl")); // first, so that a rejected value changes nothing
             this.proxy.clear();
             if (map.containsKey("uri")) {
                 this.proxy.put("uri", toString(map.get("uri")));
@@ -621,6 +624,9 @@ public class KarateConfig implements SimpleObject {
                     }
                     this.proxy.put("nonProxyHosts", hosts);
                 }
+            }
+            if (proxySsl != null) {
+                this.proxy.put("ssl", proxySsl);
             }
         }
     }
@@ -1059,6 +1065,11 @@ public class KarateConfig implements SimpleObject {
     public List<String> getNonProxyHosts() {
         Object val = proxy.get("nonProxyHosts");
         return val instanceof List ? (List<String>) val : null;
+    }
+
+    /** The TLS settings of an {@code https} proxy, with the keys of {@link #getSsl()}, or null to use those of the target. */
+    public Map<String, Object> getProxySsl() {
+        return parseProxySsl(proxy.get("ssl"));
     }
 
     // ===== NTLM Getters (legacy - reads from auth when type is 'ntlm') =====

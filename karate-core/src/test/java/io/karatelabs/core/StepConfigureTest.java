@@ -98,6 +98,31 @@ class StepConfigureTest {
     }
 
     @Test
+    void testConfigureProxySsl() {
+        KarateConfig config = new KarateConfig();
+        config.configure("ssl", Map.of("trustAll", false));
+        config.configure("proxy", Map.of("uri", "https://proxy:3129", "ssl", Map.of("trustStore", "a.p12", "trustAll", "false")));
+        assertEquals(Map.of("enabled", true, "trustStore", "a.p12", "trustAll", false), config.getProxySsl());
+        KarateConfig copy = config.copy();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> nested = (Map<String, Object>) copy.getProxy().get("ssl");
+        nested.put("trustStore", "b.p12");
+        assertEquals("b.p12", copy.getProxySsl().get("trustStore"));
+        assertEquals("a.p12", config.getProxySsl().get("trustStore"), "a copy shares no nested map");
+        config.configure("proxy", Map.of("uri", "https://proxy:3129", "ssl", true));
+        assertEquals(Map.of("enabled", true, "trustAll", true), config.getProxySsl());
+        config.getProxy().put("ssl", "TLSv1.3"); // a live edit is read as configure would
+        assertEquals(Map.of("enabled", true, "algorithm", "TLSv1.3", "trustAll", true), config.getProxySsl());
+        config.configure("proxy", "https://proxy:3129");
+        assertNull(config.getProxySsl());
+        assertFalse(config.isSslTrustAll(), "the target's settings are left alone");
+        RuntimeException e = assertThrows(RuntimeException.class,
+                () -> config.configure("proxy", Map.of("uri", "https://other:3129", "ssl", 1)));
+        assertTrue(e.getMessage().contains("'ssl'"), e.getMessage());
+        assertEquals("https://proxy:3129", config.getProxyUri(), "a rejected value changes nothing");
+    }
+
+    @Test
     void testConfigureProxyMap() {
         ScenarioRuntime sr = run("""
             Feature:

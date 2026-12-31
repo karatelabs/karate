@@ -255,6 +255,23 @@ class ApacheHttpClientConfigRebuildTest {
         });
     }
 
+    /** The proxy's own TLS settings are built into the client: an edit rebuilds it, an equal value does not. */
+    @Test
+    void testTheProxysSslIsPartOfTheKey() throws Exception {
+        withServer(url -> {
+            ApacheHttpClient client = new ApacheHttpClient();
+            KarateConfig config = new KarateConfig();
+            config.configure("proxy", Map.of("uri", "https://localhost:9999", "nonProxyHosts", List.of("localhost"), "ssl", true));
+            client.apply(config);
+            Object first = build(client, url);
+            client.apply(config.copy());
+            assertSame(first, built(client));
+            config.getProxy().put("ssl", Map.of("trustAll", false));
+            client.apply(config);
+            assertNull(built(client));
+        });
+    }
+
     /**
      * The keep direction, for a config carrying a proxy list — the case the whole change is for.
      *

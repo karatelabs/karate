@@ -45,6 +45,8 @@ import java.net.SocketAddress;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -54,7 +56,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import static io.karatelabs.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -242,6 +250,175 @@ class ApacheHttpClientProxySslE2eTest {
             assertTrue(proxy.awaitSni(5, TimeUnit.SECONDS), "proxy never captured a ClientHello");
             assertEquals(List.of("example.test:443"), proxy.connectTargets);
             assertEquals(List.of("example.test"), proxy.sniHosts);
+        }
+    }
+
+    private static final String TARGET_SSL = "{ trustAll: false, trustStore: 'classpath:ssl/test-ca-truststore.p12', trustStorePassword: 'karate-test',"
+            + " keyStore: 'classpath:ssl/test-ca-server.p12', keyStorePassword: 'karate-test' }";
+    private static final String PROXY_TRUST = "trustAll: false, trustStore: 'classpath:ssl/test-proxy.p12', trustStorePassword: 'karate-test'";
+    private static final String PROXY_KEY = "keyStore: 'classpath:ssl/test-proxy.p12', keyStorePassword: 'karate-test'";
+    private static final String TARGET_IDENTITY = "CN=localhost";
+    private static final String PROXY_IDENTITY = "CN=test-proxy";
+
+    /** A server with that identity, which asks for a client certificate of either test issuer and accepts any or none. */
+    private static FakeProxy tlsServer(String keyStore) throws Exception {
+        return new FakeProxy(tlsContext(keyStore));
+    }
+
+    private static SSLContext tlsContext(String keyStore) throws Exception {
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(keyStore(keyStore), TEST_PASSWORD);
+        X509Certificate[] issuers = {issuer("test-ca-truststore.p12"), issuer("test-proxy.p12")};
+        X509TrustManager trust = new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return issuers; // a client sends a certificate only if it names its issuer
+            }
+        };
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), new TrustManager[]{trust}, null);
+        return context;
+    }
+
+    private static X509Certificate issuer(String keyStore) throws Exception {
+        KeyStore ks = keyStore(keyStore);
+        return (X509Certificate) ks.getCertificate(ks.aliases().nextElement());
+    }
+
+    private static final char[] TEST_PASSWORD = "karate-test".toCharArray();
+
+    private static KeyStore keyStore(String name) throws Exception {
+        try (InputStream is = ApacheHttpClientProxySslE2eTest.class.getResourceAsStream("/ssl/" + name)) {
+            KeyStore ks = KeyStore.getInstance("PKCS12");
+            ks.load(is, TEST_PASSWORD);
+            return ks;
+        }
+    }
+
+    private static ScenarioRuntime getThrough(FakeProxy proxy, FakeProxy target, String proxyConfig) {
+        proxy.tunnelTo = target.port();
+        return runFeature(new ApacheHttpClient(), """
+            Feature: https target through an https proxy
+
+            Scenario: one request
+            * configure ssl = %s
+            * configure proxy = { uri: 'https://127.0.0.1:%d', %s }
+            * url 'https://127.0.0.1:%d'
+            * path '/hello'
+            * method get
+            * status 200
+            """.formatted(TARGET_SSL, proxy.port(), proxyConfig, target.port()));
+    }
+
+    @Test
+    void testAProxyWithItsOwnSslSharesNothingWithTheTarget() throws Exception {
+        // the client certificate each peer gets, by the proxy's config
+        Map<String, List<List<String>>> cases = Map.of(
+                "ssl: { " + PROXY_TRUST + " }", List.of(List.of("none"), List.of(TARGET_IDENTITY)),
+                "ssl: { " + PROXY_TRUST + ", " + PROXY_KEY + " }", List.of(List.of(PROXY_IDENTITY), List.of(TARGET_IDENTITY)),
+                "nonProxyHosts: ['other.test'], ssl: { " + PROXY_TRUST + " }", List.of(List.of("none"), List.of(TARGET_IDENTITY)),
+                "ssl: true", List.of(List.of("none"), List.of(TARGET_IDENTITY)));
+        for (String config : cases.keySet()) {
+            try (FakeProxy proxy = tlsServer("test-proxy.p12"); FakeProxy target = tlsServer("test-ca-server.p12")) {
+                assertPassed(getThrough(proxy, target, config));
+                assertEquals(List.of("127.0.0.1:" + target.port()), proxy.connectTargets, config);
+                assertEquals(List.of("GET /hello HTTP/1.1"), target.requestLines, config);
+                assertEquals(cases.get(config), List.of(proxy.clientIdentities, target.clientIdentities), config);
+            }
+        }
+    }
+
+    @Test
+    void testATargetIsNotTrustedByTheProxysTrustStoreNorAProxyByTheTargets() throws Exception {
+        String config = "ssl: { " + PROXY_TRUST + " }";
+        // the proxy tunnels to a target that has a certificate only the proxy's trust store accepts
+        try (FakeProxy proxy = tlsServer("test-proxy.p12"); FakeProxy forged = tlsServer("test-proxy.p12")) {
+            assertFailedWith(LogSilencer.silenced("karate.http", () -> getThrough(proxy, forged, config)), "PKIX path building failed");
+            assertEquals(1, proxy.connectTargets.size());
+            assertEquals(List.of(), forged.requestLines);
+        }
+        // the proxy has a certificate only the target's trust store accepts
+        try (FakeProxy proxy = tlsServer("test-ca-server.p12"); FakeProxy target = tlsServer("test-ca-server.p12")) {
+            assertFailedWith(LogSilencer.silenced("karate.http", () -> getThrough(proxy, target, config)), "PKIX path building failed");
+            assertEquals(List.of(), proxy.connectTargets);
+        }
+    }
+
+    @Test
+    void testAProxyWithoutItsOwnSslUsesTheTargets() throws Exception {
+        try (FakeProxy proxy = tlsServer("test-ca-server.p12"); FakeProxy target = tlsServer("test-ca-server.p12")) {
+            assertPassed(getThrough(proxy, target, "nonProxyHosts: []"));
+            assertPassed(getThrough(proxy, target, "ssl: null"));
+            assertEquals(List.of(TARGET_IDENTITY, TARGET_IDENTITY), proxy.clientIdentities);
+            assertEquals(List.of(TARGET_IDENTITY, TARGET_IDENTITY), target.clientIdentities);
+        }
+    }
+
+    @Test
+    void testTheProxysSslIsUsedForAPlainTargetAndNotForABypassedOne() throws Exception {
+        try (FakeProxy proxy = tlsServer("test-proxy.p12"); FakeProxy direct = tlsServer("test-ca-server.p12")) {
+            // redirected, so that both routes are taken with one context
+            proxy.redirectProxiedTo = "https://127.0.0.1:" + direct.port() + "/direct";
+            assertPassed(runFeature(new ApacheHttpClient(), """
+                Feature: an https proxy with its own ssl and a bypass list
+
+                Scenario: a plain target through the proxy, redirected to a bypassed https one
+                * configure ssl = %s
+                * configure proxy = { uri: 'https://127.0.0.1:%d', nonProxyHosts: ['127.0.0.1'], ssl: { %s, %s } }
+                * url 'http://example.test'
+                * path '/hello'
+                * method get
+                * status 200
+                """.formatted(TARGET_SSL, proxy.port(), PROXY_TRUST, PROXY_KEY)));
+            assertEquals(List.of("GET http://example.test/hello HTTP/1.1"), proxy.requestLines);
+            assertEquals(List.of(PROXY_IDENTITY), proxy.clientIdentities);
+            assertEquals(List.of("GET /direct HTTP/1.1"), direct.requestLines);
+            assertEquals(List.of(TARGET_IDENTITY), direct.clientIdentities);
+        }
+    }
+
+    /** Without a tunnel the peer is the proxy, also when it switches a plain request to TLS once more. */
+    @Test
+    void testAProxyThatUpgradesAPlainRequestToTlsGetsNothingOfTheTargets() throws Exception {
+        try (FakeProxy proxy = tlsServer("test-ca-server.p12")) {
+            proxy.upgradeWith = tlsContext("test-ca-server.p12");
+            LogSilencer.silenced("karate.http", () -> runFeature(new ApacheHttpClient(), """
+                Feature: an https proxy answers 101 to a plain request
+
+                Scenario: whatever comes of it, the target's certificate is not sent
+                * configure ssl = %s
+                * configure proxy = { uri: 'https://127.0.0.1:%d', ssl: true }
+                * url 'http://example.test'
+                * method get
+                """.formatted(TARGET_SSL, proxy.port())));
+            assertTrue(proxy.upgraded.await(5, TimeUnit.SECONDS), "the client did not start a second handshake");
+            assertEquals(List.of("none", "none"), proxy.clientIdentities);
+        }
+    }
+
+    @Test
+    void testAnHttpProxyIgnoresItsSsl() throws Exception {
+        try (FakeProxy proxy = new FakeProxy(); FakeProxy target = tlsServer("test-ca-server.p12")) {
+            proxy.tunnelTo = target.port();
+            assertPassed(runFeature(new ApacheHttpClient(), """
+                Feature: https target through an http proxy that has an ssl block
+
+                Scenario: the tunnelled handshake is the target's
+                * configure ssl = %s
+                * configure proxy = { uri: 'http://127.0.0.1:%d', ssl: { %s } }
+                * url 'https://127.0.0.1:%d'
+                * method get
+                * status 200
+                """.formatted(TARGET_SSL, proxy.port(), PROXY_TRUST, target.port())));
+            assertEquals(List.of(TARGET_IDENTITY), target.clientIdentities);
         }
     }
 
@@ -542,6 +719,13 @@ class ApacheHttpClientProxySslE2eTest {
         private final CountDownLatch connectSeen = new CountDownLatch(1);
         private final CountDownLatch sniSeen = new CountDownLatch(1);
 
+        /** Of each TLS client, the name in its certificate, or "none". */
+        final List<String> clientIdentities = Collections.synchronizedList(new ArrayList<>());
+        /** The loopback port every CONNECT is tunnelled to; 0 drops the tunnel after the ClientHello. */
+        volatile int tunnelTo;
+        /** Answers a plain request with 101 and starts another handshake over the connection. */
+        volatile SSLContext upgradeWith;
+        final CountDownLatch upgraded = new CountDownLatch(1);
         volatile boolean requireProxyAuth;
         volatile String proxyChallenge = "Basic realm=\"karate\"";
         volatile String redirectProxiedTo;
@@ -556,6 +740,9 @@ class ApacheHttpClientProxySslE2eTest {
         /** Speaks TLS to its clients when given a context, as an https proxy does. */
         FakeProxy(SSLContext tls) throws IOException {
             this.server = tls == null ? new ServerSocket() : tls.getServerSocketFactory().createServerSocket();
+            if (server instanceof SSLServerSocket sslServer) {
+                sslServer.setWantClientAuth(true);
+            }
             this.server.setReuseAddress(true);
             this.server.bind(new InetSocketAddress("127.0.0.1", 0));
             this.pool = Executors.newCachedThreadPool(ThreadUtils.daemonFactory("fake-proxy-" + server.getLocalPort() + "-"));
@@ -598,6 +785,9 @@ class ApacheHttpClientProxySslE2eTest {
         private void handle(Socket client) {
             try (client) {
                 client.setSoTimeout(5000);
+                if (client instanceof SSLSocket sslClient) {
+                    recordIdentity(sslClient);
+                }
                 InputStream in = client.getInputStream();
                 OutputStream out = client.getOutputStream();
                 String requestLine = readLine(in);
@@ -605,11 +795,29 @@ class ApacheHttpClientProxySslE2eTest {
                 Map<String, String> headers = readHeaders(in);
                 if (requestLine.startsWith("CONNECT ")) {
                     handleConnect(requestLine, headers, in, out);
+                } else if (upgradeWith != null) {
+                    sendResponse(out, 101, "Switching Protocols", Map.of("Upgrade", "TLS/1.2", "Connection", "Upgrade"), null);
+                    SSLSocket again = (SSLSocket) upgradeWith.getSocketFactory().createSocket(client, null, client.getPort(), false);
+                    again.setUseClientMode(false);
+                    again.setWantClientAuth(true);
+                    recordIdentity(again);
+                    upgraded.countDown();
                 } else {
                     handlePlain(requestLine, headers, in, out);
                 }
             } catch (IOException ignored) {
             }
+        }
+
+        private void recordIdentity(SSLSocket client) throws IOException {
+            client.startHandshake();
+            String identity;
+            try {
+                identity = client.getSession().getPeerPrincipal().getName();
+            } catch (SSLPeerUnverifiedException e) {
+                identity = "none";
+            }
+            clientIdentities.add(identity);
         }
 
         private void handleConnect(String requestLine, Map<String, String> headers,
@@ -629,6 +837,14 @@ class ApacheHttpClientProxySslE2eTest {
                 proxyAuthHeaders.add(headers.get("proxy-authorization"));
             }
             sendResponse(out, 200, "Connection established", Map.of(), null);
+            if (tunnelTo > 0) {
+                try (Socket target = new Socket("127.0.0.1", tunnelTo)) {
+                    OutputStream toTarget = target.getOutputStream();
+                    pool.submit(() -> in.transferTo(toTarget));
+                    target.getInputStream().transferTo(out);
+                }
+                return;
+            }
             String sni = parseClientHelloSni(in);
             if (sni != null) {
                 sniHosts.add(sni);

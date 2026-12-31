@@ -29,8 +29,9 @@ How we triage reports:
 - **Not a vulnerability.** The test HTTP client using the same `configure ssl` settings for
   an HTTPS target and an `https://` proxy. The `trustStore` applies to both, and either may
   receive a matching client certificate from the `keyStore` if it requests one (never the
-  private key). A client that shares pooled connections, as in a Gatling simulation, uses
-  the TLS settings of the pool instead.
+  private key). To keep them apart, give `configure proxy` its own `ssl`. A client that
+  shares pooled connections, as in a Gatling simulation, uses the TLS settings of the pool
+  instead.
 - **Low severity at most.** Anything that requires an attacker to reach a Karate mock or
   server over the network, including further variants of
   [GHSA-2c85-rfcc-g74j](https://github.com/karatelabs/karate/security/advisories/GHSA-2c85-rfcc-g74j).

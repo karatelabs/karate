@@ -89,6 +89,7 @@ import io.karatelabs.core.KarateConfig;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -141,15 +142,8 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
     private String proxyPassword;
     private List<String> nonProxyHosts;
 
-    private boolean ssl = false;
-    private String sslAlgorithm = "TLS";
-    private String sslKeyStore;
-    private String sslKeyStorePassword;
-    private String sslKeyStoreType;
-    private String sslTrustStore;
-    private String sslTrustStorePassword;
-    private String sslTrustStoreType;
-    private boolean sslTrustAll = true;
+    private Tls ssl; // null: not configured
+    private Tls proxySsl; // null: an https proxy uses the settings of the target
 
     private boolean httpRetryEnabled = false;
     private int retryCount = 3;
@@ -195,6 +189,24 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
      */
     private volatile ClientKey currentKey;
 
+    /** The TLS settings of one peer: the target's from {@code configure ssl}, or those of an https proxy. */
+    private record Tls(
+            String algorithm, String keyStore, String keyStorePassword, String keyStoreType,
+            String trustStore, String trustStorePassword, String trustStoreType, boolean trustAll) {
+
+        static Tls of(Map<String, Object> ssl) {
+            return new Tls(Objects.requireNonNullElse(text(ssl, "algorithm"), "TLS"),
+                    text(ssl, "keyStore"), text(ssl, "keyStorePassword"), text(ssl, "keyStoreType"),
+                    text(ssl, "trustStore"), text(ssl, "trustStorePassword"), text(ssl, "trustStoreType"),
+                    Boolean.parseBoolean(Objects.requireNonNullElse(text(ssl, "trustAll"), "true")));
+        }
+
+        private static String text(Map<String, Object> ssl, String key) {
+            Object value = ssl.get(key);
+            return value == null ? null : value.toString();
+        }
+    }
+
     /**
      * Everything about a {@link KarateConfig} that changes the client this class builds — and
      * nothing else. Equal keys mean an identical client, so {@link #apply} can return without
@@ -211,16 +223,14 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
      * through {@code getByName}, which can hit DNS.
      *
      * <p><b>Config only — the environment is not keyed.</b> The build also reads things no
-     * {@code KarateConfig} setting describes: the bytes behind {@code sslKeyStore}, and the JVM
+     * {@code KarateConfig} setting describes: the bytes behind a {@code keyStore}, and the JVM
      * proxy properties {@code useSystemProperties()} picks up. Re-applying an identical config
      * used to re-read those; now it does not, so a certificate rotated on disk mid-run cannot be
      * picked up from a feature. Change a keyed setting, or take a new client.
      */
     private record ClientKey(
-            boolean ssl, String sslAlgorithm, String sslKeyStore, String sslKeyStorePassword,
-            String sslKeyStoreType, String sslTrustStore, String sslTrustStorePassword,
-            String sslTrustStoreType, boolean sslTrustAll,
-            String proxyUri, String proxyUsername, String proxyPassword, List<String> nonProxyHosts,
+            Tls ssl,
+            String proxyUri, String proxyUsername, String proxyPassword, List<String> nonProxyHosts, Tls proxySsl,
             int readTimeout, int connectTimeout, boolean followRedirects, int maxRedirects, boolean redirectReferer,
             boolean httpRetryEnabled, int retryCount, int retryInterval,
             Charset charset, String localAddress,
@@ -237,13 +247,12 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
             // rejects null elements. Failing apply() on a config the client would otherwise have
             // accepted is a worse outcome than carrying a null through a comparison.
             List<String> nonProxy = config.getNonProxyHosts();
+            Map<String, Object> proxySsl = config.getProxySsl();
             return new ClientKey(
-                    config.isSslEnabled(), config.getSslAlgorithm(), config.getSslKeyStore(),
-                    config.getSslKeyStorePassword(), config.getSslKeyStoreType(),
-                    config.getSslTrustStore(), config.getSslTrustStorePassword(),
-                    config.getSslTrustStoreType(), config.isSslTrustAll(),
+                    config.isSslEnabled() ? Tls.of(config.getSsl()) : null,
                     config.getProxyUri(), config.getProxyUsername(), config.getProxyPassword(),
                     nonProxy == null ? null : new ArrayList<>(nonProxy),
+                    proxySsl == null ? null : Tls.of(proxySsl),
                     config.getReadTimeout(), config.getConnectTimeout(), config.isFollowRedirects(),
                     config.getMaxRedirects(), config.isRedirectReferer(),
                     // The count and interval reach the client only through the retry strategy,
@@ -292,20 +301,13 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         }
         // SSL
         ssl = key.ssl();
-        sslAlgorithm = key.sslAlgorithm();
-        sslKeyStore = key.sslKeyStore();
-        sslKeyStorePassword = key.sslKeyStorePassword();
-        sslKeyStoreType = key.sslKeyStoreType();
-        sslTrustStore = key.sslTrustStore();
-        sslTrustStorePassword = key.sslTrustStorePassword();
-        sslTrustStoreType = key.sslTrustStoreType();
-        sslTrustAll = key.sslTrustAll();
         // Proxy. The key holds a snapshot, so unlike a direct read this cannot alias the live list
         // inside the config's proxy map.
         proxyUri = key.proxyUri();
         proxyUsername = key.proxyUsername();
         proxyPassword = key.proxyPassword();
         nonProxyHosts = key.nonProxyHosts();
+        proxySsl = key.proxySsl();
         // Timeouts / redirects
         readTimeout = key.readTimeout();
         connectTimeout = key.connectTimeout();
@@ -394,50 +396,24 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         }
         clientBuilder.setDefaultCookieStore(cookieStore);
         org.apache.hc.client5.http.io.HttpClientConnectionManager shared = sharedConnectionManager();
-        if (ssl) {
-            KeyStore trustStore = getKeyStore(sslTrustStore, sslTrustStorePassword, sslTrustStoreType);
-            KeyStore keyStore = getKeyStore(sslKeyStore, sslKeyStorePassword, sslKeyStoreType);
-            SSLContext sslContext;
-            try {
-                if (trustStore == null && keyStore == null && !sslTrustAll
-                        && (sslAlgorithm == null || "TLS".equalsIgnoreCase(sslAlgorithm))) {
-                    // The process default, so SSLContext.setDefault() is honoured and not only the
-                    // javax.net.ssl.trustStore that a fresh TrustManagerFactory would read.
-                    sslContext = SSLContext.getDefault();
-                } else {
-                    SSLContextBuilder builder = SSLContexts.custom().setProtocol(sslAlgorithm); // will default to TLS if null
-                    if (trustStore == null && sslTrustAll) {
-                        builder = builder.loadTrustMaterial(new TrustAllStrategy());
-                    } else {
-                        if (sslTrustAll) {
-                            builder = builder.loadTrustMaterial(trustStore, new TrustSelfSignedStrategy());
-                        } else {
-                            builder = builder.loadTrustMaterial(trustStore, null); // will use system / java default
-                        }
-                    }
-                    if (keyStore != null) {
-                        char[] keyPassword = sslKeyStorePassword == null ? null : sslKeyStorePassword.toCharArray();
-                        builder = builder.loadKeyMaterial(keyStore, keyPassword);
-                    }
-                    sslContext = builder.build();
-                }
-                HostnameVerifier hostnameVerifier = sslTrustAll ? new NoopHostnameVerifier() : new DefaultHostnameVerifier();
-                SSLConnectionSocketFactory socketFactory;
-                if (keyStore != null) {
-                    socketFactory = new SSLConnectionSocketFactory(sslContext, hostnameVerifier);
-                } else {
-                    socketFactory = new LenientSslConnectionSocketFactory(sslContext, hostnameVerifier);
-                }
-                connectionManagerBuilder.setSSLSocketFactory(socketFactory);
-            } catch (Exception e) {
-                LOGGER.error("ssl context init failed: {}", e.getMessage());
-                throw new RuntimeException(e);
-            }
-        } else if (shared == null) {
-            // A shared manager brings its own socket factories and never sees this one, so the
-            // trust-all context is built only for a private manager. It was most of the cost of
-            // building a pooled client.
-            connectionManagerBuilder.setSSLSocketFactory(trustAllSocketFactory());
+        // A shared manager brings its own socket factories and never sees this one, so the
+        // trust-all context is built only for a private manager. It was most of the cost of
+        // building a pooled client.
+        SSLConnectionSocketFactory targetTls = ssl != null ? socketFactory(ssl) : shared == null ? trustAllSocketFactory() : null;
+        if (targetTls != null) {
+            connectionManagerBuilder.setSSLSocketFactory(targetTls);
+        }
+        if (shared == null && proxySsl != null && proxyUri != null && proxyUri.regionMatches(true, 0, "https:", 0, 6)) {
+            SSLConnectionSocketFactory proxyTls = socketFactory(proxySsl);
+            // Through an https proxy, the first handshake is the proxy's, over a plain socket. One over the SSLSocket
+            // that gave is the target's if it is in a CONNECT tunnel, which only an https target has: without one,
+            // it is the proxy that switched a plain request to TLS (101). A bypassed target has a plain socket too.
+            connectionManagerBuilder.setTlsSocketStrategy((socket, host, port, attachment, context) -> {
+                Object proxiedScheme = context.getAttribute(PROXIED_SCHEME);
+                boolean proxyHop = proxiedScheme != null
+                        && !(socket instanceof SSLSocket && "https".equalsIgnoreCase(proxiedScheme.toString()));
+                return (SSLSocket) (proxyHop ? proxyTls : targetTls).createLayeredSocket(socket, host, port, context);
+            });
         }
         if (maxHeaderSize >= 0) {
             // one header line may be as long as the whole section; buildResponse checks the section
@@ -540,6 +516,7 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
                 if (previousProxy != null && !previousProxy.equals(proxy)) {
                     clientContext.getAuthExchanges().remove(previousProxy);
                 }
+                clientContext.setAttribute(PROXIED_SCHEME, proxy == null ? null : target.getSchemeName());
                 return proxy;
             }
 
@@ -586,6 +563,8 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
             .register(StandardAuthScheme.NTLM, NTLMSchemeFactory.INSTANCE)
             .build();
 
+    /** The scheme of the target of a hop that goes through a proxy, null for a direct one. */
+    private static final String PROXIED_SCHEME = "karate.proxiedScheme";
     private static final String ORIGINAL_URL = "karate.originalUrl";
     private static final String NO_USER_AGENT = "karate.noUserAgent";
     private static final String NO_HOST = "karate.noHost";
@@ -1214,6 +1193,41 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
             return super.createLayeredSocket(socket, target, port, context);
         }
 
+    }
+
+    @SuppressWarnings("deprecation")
+    private static SSLConnectionSocketFactory socketFactory(Tls tls) {
+        KeyStore trustStore = getKeyStore(tls.trustStore(), tls.trustStorePassword(), tls.trustStoreType());
+        KeyStore keyStore = getKeyStore(tls.keyStore(), tls.keyStorePassword(), tls.keyStoreType());
+        try {
+            SSLContext sslContext;
+            if (trustStore == null && keyStore == null && !tls.trustAll() && "TLS".equalsIgnoreCase(tls.algorithm())) {
+                // The process default, so SSLContext.setDefault() is honoured and not only the
+                // javax.net.ssl.trustStore that a fresh TrustManagerFactory would read.
+                sslContext = SSLContext.getDefault();
+            } else {
+                SSLContextBuilder builder = SSLContexts.custom().setProtocol(tls.algorithm());
+                if (trustStore == null && tls.trustAll()) {
+                    builder = builder.loadTrustMaterial(new TrustAllStrategy());
+                } else if (tls.trustAll()) {
+                    builder = builder.loadTrustMaterial(trustStore, new TrustSelfSignedStrategy());
+                } else {
+                    builder = builder.loadTrustMaterial(trustStore, null); // will use system / java default
+                }
+                if (keyStore != null) {
+                    char[] keyPassword = tls.keyStorePassword() == null ? null : tls.keyStorePassword().toCharArray();
+                    builder = builder.loadKeyMaterial(keyStore, keyPassword);
+                }
+                sslContext = builder.build();
+            }
+            HostnameVerifier hostnameVerifier = tls.trustAll() ? new NoopHostnameVerifier() : new DefaultHostnameVerifier();
+            return keyStore != null
+                    ? new SSLConnectionSocketFactory(sslContext, hostnameVerifier)
+                    : new LenientSslConnectionSocketFactory(sslContext, hostnameVerifier);
+        } catch (Exception e) {
+            LOGGER.error("ssl context init failed: {}", e.getMessage());
+            throw new RuntimeException(e);
+        }
     }
 
     /** The socket factory of a private manager when ssl is not configured: it trusts any certificate. */
