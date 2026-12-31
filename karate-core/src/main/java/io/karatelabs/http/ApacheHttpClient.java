@@ -26,6 +26,7 @@ package io.karatelabs.http;
 import io.karatelabs.output.HttpLogger;
 import io.netty.handler.codec.http.cookie.ClientCookieDecoder;
 import io.netty.handler.codec.http.cookie.ServerCookieEncoder;
+import org.apache.hc.client5.http.RouteInfo;
 import org.apache.hc.client5.http.RedirectException;
 import org.apache.hc.client5.http.auth.AuthSchemeFactory;
 import org.apache.hc.client5.http.auth.AuthScope;
@@ -374,6 +375,9 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         if (!"true".equalsIgnoreCase(System.getProperty("http.keepAlive", "true"))) {
             clientBuilder.setConnectionReuseStrategy((req, res, ctx) -> false);
         }
+        // Each request has its own context, so the cache would only act across the hops of a redirect. It is
+        // keyed by host and port alone: a proxy's account would go to the same host requested as an origin.
+        clientBuilder.disableAuthCaching();
         clientBuilder.disableContentCompression(); // handle brotli manually with pure-java library
         if (httpRetryEnabled) {
             clientBuilder.setRetryStrategy(new DefaultHttpRequestRetryStrategy(
@@ -504,62 +508,51 @@ public class ApacheHttpClient implements HttpClient, HttpRequestInterceptor {
         }
         // Configure proxy
         proxyScope = null;
-        HttpHost routeProxy = null;
-        ProxySelector routeSelector = null; // null: the default selector, as useSystemProperties() reads it
+        HttpHost configuredProxy = null;
         if (proxyUri != null) {
             try {
                 URI proxy = new URI(proxyUri);
-                HttpHost proxyHost = new HttpHost(proxy.getScheme(), proxy.getHost(), proxy.getPort());
+                configuredProxy = new HttpHost(proxy.getScheme(), proxy.getHost(), proxy.getPort());
                 if (proxyUsername != null && proxyPassword != null) {
                     proxyScope = proxyScope(proxy.getHost(), proxy.getPort());
                     clientBuilder.setDefaultCredentialsProvider(credentialsProvider(null));
-                }
-                if (nonProxyHosts != null && !nonProxyHosts.isEmpty()) {
-                    ProxySelector proxySelector = new ProxySelector() {
-                        @Override
-                        public List<Proxy> select(URI uri) {
-                            String host = uri.getHost();
-                            for (String pattern : nonProxyHosts) {
-                                if (matchNonProxyHost(pattern, host)) {
-                                    return Collections.singletonList(Proxy.NO_PROXY);
-                                }
-                            }
-                            return Collections.singletonList(
-                                    new Proxy(Proxy.Type.HTTP, new InetSocketAddress(proxy.getHost(), proxy.getPort())));
-                        }
-
-                        @Override
-                        public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
-                            LOGGER.info("connect failed to uri: {}", uri, ioe);
-                        }
-                    };
-                    clientBuilder.setRoutePlanner(new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, proxySelector));
-                    routeSelector = proxySelector;
-                } else {
-                    clientBuilder.setProxy(proxyHost);
-                    routeProxy = proxyHost;
                 }
             } catch (Exception e) {
                 LOGGER.error("proxy config failed: {}", e.getMessage());
                 throw new RuntimeException(e);
             }
         }
-        // An explicit planner replaces httpclient5's own, so this one keeps the proxy routing above
-        if (localAddress != null) {
-            final InetAddress addr = localAddress;
-            final HttpHost fixedProxy = routeProxy;
-            clientBuilder.setRoutePlanner(new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, routeSelector) {
-                @Override
-                protected HttpHost determineProxy(HttpHost target, HttpContext context) throws HttpException {
-                    return fixedProxy != null ? fixedProxy : super.determineProxy(target, context);
+        // The bypass list is applied here and not by a ProxySelector: a java.net.Proxy has no scheme,
+        // so an https proxy would be spoken to in plain http.
+        final HttpHost fixedProxy = configuredProxy;
+        final List<String> bypassed = nonProxyHosts == null ? List.of() : nonProxyHosts;
+        final InetAddress addr = localAddress;
+        // the default selector as of now, which is what useSystemProperties() would give the client
+        clientBuilder.setRoutePlanner(new SystemDefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE, ProxySelector.getDefault()) {
+            @Override
+            protected HttpHost determineProxy(HttpHost target, HttpContext context) throws HttpException {
+                HttpHost proxy = fixedProxy == null ? super.determineProxy(target, context) : isBypassed(target) ? null : fixedProxy;
+                // Redirected off a proxy: its own host may be the origin, on this hop or a later one, and is not
+                // given the proxy account. A hop through the same proxy keeps it.
+                HttpClientContext clientContext = HttpClientContext.castOrCreate(context);
+                RouteInfo previous = clientContext.getHttpRoute();
+                HttpHost previousProxy = previous == null ? null : previous.getProxyHost();
+                if (previousProxy != null && !previousProxy.equals(proxy)) {
+                    clientContext.getAuthExchanges().remove(previousProxy);
                 }
+                return proxy;
+            }
 
-                @Override
-                protected InetAddress determineLocalAddress(HttpHost firstHop, HttpContext context) {
-                    return addr;
-                }
-            });
-        }
+            private boolean isBypassed(HttpHost target) {
+                String host = URI.create(target.toURI()).getHost();
+                return bypassed.stream().anyMatch(pattern -> matchNonProxyHost(pattern, host));
+            }
+
+            @Override
+            protected InetAddress determineLocalAddress(HttpHost firstHop, HttpContext context) {
+                return addr;
+            }
+        });
         requestConfig = configBuilder.build();
         if (redirectReferer) {
             clientBuilder.addRequestInterceptorLast((hr, entity, ctx) -> {

@@ -25,6 +25,7 @@ package io.karatelabs.http;
 
 import io.karatelabs.common.ThreadUtils;
 import io.karatelabs.core.ScenarioRuntime;
+import io.karatelabs.core.SslUtils;
 import io.karatelabs.test.LogSilencer;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +54,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.SSLContext;
 
 import static io.karatelabs.core.TestUtils.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -201,6 +203,49 @@ class ApacheHttpClientProxySslE2eTest {
     }
 
     @Test
+    void testBypassListKeepsTheTlsConnectionToAnHttpsProxy() throws Exception {
+        for (String localAddress : List.of("null", "'127.0.0.1'")) {
+            try (FakeProxy proxy = new FakeProxy(SslUtils.generateSelfSigned()); FakeProxy origin = new FakeProxy()) {
+                assertPassed(runFeature(new ApacheHttpClient(), """
+                    Feature: https proxy with a bypass list
+
+                    Scenario: a host not bypassed goes through the proxy over TLS, a bypassed one goes direct
+                    * configure proxy = { uri: 'https://127.0.0.1:%d', nonProxyHosts: ['127.0.0.1'] }
+                    * configure localAddress = %s
+                    * url 'http://example.test'
+                    * path '/hello'
+                    * method get
+                    * status 200
+                    * url 'http://127.0.0.1:%d'
+                    * path '/direct'
+                    * method get
+                    * status 200
+                    """.formatted(proxy.port(), localAddress, origin.port())));
+                assertEquals(List.of("GET http://example.test/hello HTTP/1.1"), proxy.requestLines, "localAddress: " + localAddress);
+                assertEquals(List.of("GET /direct HTTP/1.1"), origin.requestLines, "localAddress: " + localAddress);
+            }
+        }
+    }
+
+    @Test
+    void testBypassListTunnelsAnHttpsTargetThroughAnHttpsProxy() throws Exception {
+        try (FakeProxy proxy = new FakeProxy(SslUtils.generateSelfSigned())) {
+            // the proxy drops the tunnel after the target's ClientHello, so the request fails
+            assertFailed(LogSilencer.silenced("karate.http", () -> runFeature(new ApacheHttpClient(), """
+                Feature: https target through an https proxy with a bypass list
+
+                Scenario: CONNECT is sent over TLS, and the tunnel starts the target's handshake
+                * configure proxy = { uri: 'https://127.0.0.1:%d', nonProxyHosts: ['other.test'] }
+                * url 'https://example.test'
+                * method get
+                """.formatted(proxy.port()))));
+            assertTrue(proxy.awaitSni(5, TimeUnit.SECONDS), "proxy never captured a ClientHello");
+            assertEquals(List.of("example.test:443"), proxy.connectTargets);
+            assertEquals(List.of("example.test"), proxy.sniHosts);
+        }
+    }
+
+    @Test
     void testLocalAddressKeepsTheSystemProxy() throws Exception {
         try (FakeProxy proxy = new FakeProxy(); SystemProxy ignored = new SystemProxy(proxy, null)) {
             assertPassed(runFeature(new ApacheHttpClient(), """
@@ -297,6 +342,83 @@ class ApacheHttpClientProxySslE2eTest {
                     """.formatted(config, uri)));
                 assertEquals(List.of("GET /hello HTTP/1.1"), proxy.requestLines, "configured: " + configured);
             }
+        }
+    }
+
+    @Test
+    void testARedirectToTheProxysHostAsABypassedOriginCarriesNoProxyAccount() throws Exception {
+        for (String challenge : List.of("Basic realm=\"karate\"", "Digest realm=\"karate\", qop=\"auth\", nonce=\"abc\", algorithm=MD5")) {
+            for (int i = 0; i < 4; i++) {
+                String localAddress = i % 2 == 0 ? "null" : "'127.0.0.1'";
+                boolean configured = i < 2; // else the proxy and its account are the system properties
+                try (FakeProxy proxy = new FakeProxy(); SystemProperties ignored = configured ? new SystemProperties(Map.of()) : proxyAccount(proxy)) {
+                    proxy.requireProxyAuth = true;
+                    proxy.proxyChallenge = challenge;
+                    String uri = "http://127.0.0.1:" + proxy.port();
+                    proxy.redirectProxiedTo = uri + "/direct";
+                    String config = configured
+                            ? "{ uri: '" + uri + "', username: 'alice', password: 's3cret', nonProxyHosts: ['127.0.0.1'] }" : "null";
+                    assertPassed(runFeature(new ApacheHttpClient(), """
+                        Feature: a proxied request redirected to the proxy's own host, which is bypassed
+
+                        Scenario: the origin gets neither authentication header
+                        * configure proxy = %s
+                        * configure localAddress = %s
+                        * url 'http://example.test'
+                        * path '/hello'
+                        * method get
+                        * status 200
+                        """.formatted(config, localAddress)));
+                    String message = challenge + ", localAddress: " + localAddress + ", configured: " + configured;
+                    assertEquals(1, proxy.proxyAuthHeaders.size(), message);
+                    assertEquals("GET /direct HTTP/1.1", proxy.requestLines.getLast(), message);
+                    assertEquals(List.of(), proxy.originAuthHeaders, message);
+                }
+            }
+        }
+    }
+
+    @Test
+    void testARedirectThroughAnotherProxyDropsTheFirstProxysAccount() throws Exception {
+        try (FakeProxy first = new FakeProxy(); FakeProxy second = new FakeProxy(); SystemProperties ignored = proxyAccount(first)) {
+            first.requireProxyAuth = true;
+            first.redirectProxiedTo = "http://second.test/";
+            second.redirectProxiedTo = "http://127.0.0.1:" + first.port() + "/direct";
+            ProxySelector before = ProxySelector.getDefault();
+            ProxySelector.setDefault(new ProxySelector() {
+                @Override
+                public List<Proxy> select(URI uri) {
+                    FakeProxy proxy = switch (uri.getHost()) {
+                        case "first.test" -> first;
+                        case "second.test" -> second;
+                        default -> null;
+                    };
+                    // unresolved, as the JDK's own selector gives it
+                    return List.of(proxy == null ? Proxy.NO_PROXY
+                            : new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", proxy.port())));
+                }
+
+                @Override
+                public void connectFailed(URI uri, SocketAddress sa, IOException e) {
+                }
+            });
+            try {
+                assertPassed(runFeature(new ApacheHttpClient(), """
+                    Feature: redirected through a second proxy, then to the first proxy's own host
+
+                    Scenario: the origin gets neither authentication header
+                    * url 'http://first.test'
+                    * method get
+                    * status 200
+                    """));
+            } finally {
+                ProxySelector.setDefault(before);
+            }
+            assertEquals(1, first.proxyAuthHeaders.size());
+            assertEquals(List.of("GET http://second.test/ HTTP/1.1"), second.requestLines);
+            assertEquals(List.of(), second.proxyAuthHeaders);
+            assertEquals("GET /direct HTTP/1.1", first.requestLines.getLast());
+            assertEquals(List.of(), first.originAuthHeaders);
         }
     }
 
@@ -421,13 +543,21 @@ class ApacheHttpClientProxySslE2eTest {
         private final CountDownLatch sniSeen = new CountDownLatch(1);
 
         volatile boolean requireProxyAuth;
+        volatile String proxyChallenge = "Basic realm=\"karate\"";
+        volatile String redirectProxiedTo;
+        final List<String> originAuthHeaders = Collections.synchronizedList(new ArrayList<>());
         volatile boolean requireTargetAuth;
         volatile String plainResponseBody = "{\"ok\":true}";
 
         FakeProxy() throws IOException {
-            this.server = new ServerSocket();
+            this(null);
+        }
+
+        /** Speaks TLS to its clients when given a context, as an https proxy does. */
+        FakeProxy(SSLContext tls) throws IOException {
+            this.server = tls == null ? new ServerSocket() : tls.getServerSocketFactory().createServerSocket();
             this.server.setReuseAddress(true);
-            this.server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            this.server.bind(new InetSocketAddress("127.0.0.1", 0));
             this.pool = Executors.newCachedThreadPool(ThreadUtils.daemonFactory("fake-proxy-" + server.getLocalPort() + "-"));
             pool.submit(this::acceptLoop);
         }
@@ -490,7 +620,7 @@ class ApacheHttpClientProxySslE2eTest {
             connectSeen.countDown();
             if (requireProxyAuth && !headers.containsKey("proxy-authorization")) {
                 sendResponse(out, 407, "Proxy Authentication Required", Map.of(
-                        "Proxy-Authenticate", "Basic realm=\"karate\"",
+                        "Proxy-Authenticate", proxyChallenge,
                         "Content-Length", "0",
                         "Connection", "close"), null);
                 return;
@@ -509,10 +639,18 @@ class ApacheHttpClientProxySslE2eTest {
 
         private void handlePlain(String requestLine, Map<String, String> headers,
                                  InputStream in, OutputStream out) throws IOException {
-            if (requireProxyAuth && !headers.containsKey("proxy-authorization")) {
+            boolean direct = requestLine.split(" ")[1].startsWith("/");
+            if (direct) {
+                for (String name : List.of("authorization", "proxy-authorization")) {
+                    if (headers.containsKey(name)) {
+                        originAuthHeaders.add(name + ": " + headers.get(name));
+                    }
+                }
+            }
+            if (!direct && requireProxyAuth && !headers.containsKey("proxy-authorization")) {
                 requestLines.add(requestLine);
                 sendResponse(out, 407, "Proxy Authentication Required", Map.of(
-                        "Proxy-Authenticate", "Basic realm=\"karate\"",
+                        "Proxy-Authenticate", proxyChallenge,
                         "Content-Length", "0",
                         "Connection", "close"), null);
                 return;
@@ -529,6 +667,13 @@ class ApacheHttpClientProxySslE2eTest {
             requestLines.add(requestLine);
             if (headers.containsKey("proxy-authorization")) {
                 proxyAuthHeaders.add(headers.get("proxy-authorization"));
+            }
+            if (!direct && redirectProxiedTo != null) {
+                sendResponse(out, 302, "Found", Map.of(
+                        "Location", redirectProxiedTo,
+                        "Content-Length", "0",
+                        "Connection", "close"), null);
+                return;
             }
             int contentLength = parseInt(headers.get("content-length"));
             if (contentLength > 0) {
